@@ -77,6 +77,7 @@ async function getServer(path, server) {
       type: /\.(mp4|mkv|webm)(\?|$)/i.test(data.url) ? "file" : "hls",
       provider: "vidzee",
       providerName: "VidZee " + server.label,
+      language: server.id.split(":")[1],
       headers,
     };
   } catch {

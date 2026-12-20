@@ -27,7 +27,6 @@ export async function vixsrcExtract(type, tmdbId, season, episode) {
     u.searchParams.set("token", token);
     u.searchParams.set("expires", expires);
     if (fhd) u.searchParams.set("h", "1");
-    u.searchParams.set("lang", "en");
 
     return [
       {

@@ -1,3 +1,4 @@
+import { manifestTracks } from "./source-tracks.js";
 import { cinesrcExtract } from "./cinesrc.js";
 import { vidsparkExtract } from "./vidspark.js";
 import { vixsrcExtract } from "./vixsrc.js";
@@ -277,6 +278,8 @@ async function isAlive(stream) {
       const r = await get(url);
       const text = r.ok ? await r.text() : "";
       if (!text.trimStart().startsWith("#EXTM3U")) return false;
+      const tracks = manifestTracks(text);
+      if (tracks.length) stream.manifestTracks = [...(stream.manifestTracks || []), ...tracks];
       const ref = text
         .split("\n")
         .map((l) => l.trim())

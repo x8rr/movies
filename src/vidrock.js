@@ -65,7 +65,7 @@ export async function vidrockExtract(type, tmdbId, season, episode) {
         const label = src.language && src.language !== "English" ? `${name} (${src.language})` : name;
         if (src.type !== "hls" && !/\.(mp4|mkv|m3u8)(\?|$)/i.test(url)) {
           const expanded = await expandJsonSource(url, label, headers);
-          if (expanded) return expanded;
+          if (expanded) return expanded.map(stream => ({ ...stream, language: src.language }));
         }
         return [
           {
@@ -73,6 +73,7 @@ export async function vidrockExtract(type, tmdbId, season, episode) {
             type: src.type === "mp4" ? "file" : "hls",
             provider: "vidrock",
             providerName: "VidRock " + label,
+            language: src.language,
             headers: PLAY_HEADERS,
           },
         ];

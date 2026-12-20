@@ -16,6 +16,7 @@ cp .env.example .env
 ```
 
 get a TMDB API key from https://www.themoviedb.org/settings/api and add it to `.env`.
+TMDB requests use `api.tmdb.org`, which is reachable on networks where `api.themoviedb.org` times out.
 
 ### run directly
 

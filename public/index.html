@@ -64,7 +64,15 @@
     .server-btn.active { background: #e50914; border-color: #e50914; color: #fff; }
     .server-btn.dead { opacity: 0.4; text-decoration: line-through; }
 
-    .player-content { flex: 1; position: relative; background: #000; }
+    .player-content { flex: 1; min-height: 0; position: relative; background: #000; }
+    .playback { background: #151517; color: #eee; padding: 10px clamp(10px,3vw,36px); display: grid; gap: 10px; }
+    .playback-row, #trackControls { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+    .playback button, .playback select { background: #29292c; border: 1px solid #48484d; color: white; padding: 6px 9px; border-radius: 5px; cursor: pointer; }
+    .playback label { font-size: 13px; }
+    .playback input { accent-color: #e50914; }
+    #timeline { flex: 1; min-width: 4em; }
+    #volume { width: 64px; }
+    #timeReadout { font: 13px monospace; }
     .player-content video { width: 100%; height: 100%; background: #000; }
 
     .loading { text-align: center; padding: 60px; color: #555; }
@@ -140,13 +148,22 @@
 
 <div class="player-overlay" id="playerOverlay">
   <div class="player-bar">
-    <span class="back" id="playerClose">&#x2715;</span>
+    <button class="back" id="playerClose" aria-label="Close player">&#x2715;</button>
     <span class="now-playing" id="nowPlaying"></span>
     <span class="status" id="playerStatus"></span>
   </div>
   <div class="server-bar" id="serverBar"></div>
   <div class="player-content" id="playerContent">
-    <video id="videoPlayer" controls autoplay></video>
+    <video id="videoPlayer" playsinline autoplay></video>
+  </div>
+  <div class="playback" role="group" aria-label="Playback controls">
+    <div class="playback-row"><input id="timeline" type="range" min="0" max="0" step="any" value="0" aria-label="Seek"><output id="timeReadout">0:00 / 0:00</output></div>
+    <div class="playback-row">
+      <button id="playPause">Play</button><button id="rewind" aria-label="Back 10 seconds">−10 s</button><button id="forward" aria-label="Forward 10 seconds">+10 s</button>
+      <button id="mute">Mute</button><input id="volume" aria-label="Volume" type="range" min="0" max="1" step=".01" value="1">
+      <label>Speed <select id="speed"><option>0.5</option><option>0.75</option><option selected value="1">1×</option><option>1.25</option><option>1.5</option><option>2</option></select></label>
+      <div id="trackControls"></div><button id="addSubtitle">Add subtitles…</button><input hidden id="subtitleFile" type="file" accept=".srt,.vtt"><button id="fullscreen">Fullscreen</button><button id="pip" hidden>Picture in picture</button>
+    </div>
   </div>
 </div>
 
@@ -266,6 +283,12 @@ function closeDetail() {
 
 function cleanupPlayer() {
   const video = document.getElementById('videoPlayer');
+  document.getElementById('trackControls').replaceChildren();
+  video.querySelectorAll('track').forEach(track => {
+    if (track.src.startsWith('blob:')) URL.revokeObjectURL(track.src);
+    track.remove();
+  });
+  video.activeStream = null;
   video.pause();
   video.removeAttribute('src');
   video.load();
@@ -280,11 +303,103 @@ function proxyUrl(stream) {
 
 let playToken = 0;
 
+function renderTrackControls(hls = media._hls) {
+  const controls = document.getElementById('trackControls');
+  controls.replaceChildren();
+  function menu(title, options, selected, change) {
+    if (!options.length) return;
+    const label = document.createElement('label');
+    label.textContent = title + ' ';
+    const select = document.createElement('select');
+    for (const [value, text] of options) select.add(new Option(text, value));
+    select.value = selected;
+    select.onchange = () => change(Number(select.value));
+    label.append(select);
+    controls.append(label);
+  }
+  const names = tracks => tracks.map((t, i) => [i, t.name || t.lang || 'Track ' + (i + 1)]);
+  const tracks = Array.from(media.audioTracks || []);
+  const renditions = hls?.allAudioTracks || [];
+  const audio = renditions.length ? names(renditions) :
+    tracks.map((t,i) => [i,t.label || t.language || 'Track ' + (i+1)]);
+  if (!audio.length) audio.push([0, media.activeStream?.language || 'Default audio']);
+  const selectedAudio = renditions.length ? renditions.indexOf(hls.audioTracks[hls.audioTrack]) : tracks.findIndex(t => t.enabled);
+  menu('Audio', audio, Math.max(0, selectedAudio), i => {
+    if (renditions.length) hls.setAudioOption(renditions[i]);
+    else tracks.forEach((t,j) => { t.enabled = j === i; });
+  });
+  const embedded = hls?.allSubtitleTracks || [];
+  const externalTracks = Array.from(media.querySelectorAll('track'), el => el.track);
+  const native = Array.from(media.textTracks).filter(t => ['subtitles','captions'].includes(t.kind) &&
+    (!embedded.length || externalTracks.includes(t) || t.kind === 'captions'));
+  {
+    const external = native.findIndex(t => t.mode === 'showing');
+    const options = native.map((t,i) => [embedded.length+i, t.label || t.language || 'Track ' + (i+1)]);
+    menu('Subtitles', [[-1,'Off'], ...names(embedded), ...options],
+      external >= 0 ? embedded.length + external : embedded.indexOf(hls?.subtitleTracks[hls.subtitleTrack]), i => {
+        if (hls) {
+          if (i >= 0 && i < embedded.length) hls.setSubtitleOption(embedded[i]);
+          else hls.subtitleTrack = -1;
+          hls.subtitleDisplay = i >= 0 && i < embedded.length;
+        }
+        native.forEach((t,j) => { t.mode = i === embedded.length+j ? 'showing' : 'disabled'; });
+      });
+  }
+  if (hls?.levels.length) {
+    const levels = hls.levels.map((l, i) => [i, l.height ? l.height + 'p' : Math.round(l.bitrate / 1000) + ' kbps']);
+    menu('Quality', [[-1, 'Auto'], ...levels], hls.autoLevelEnabled ? -1 : hls.manualLevel,
+      i => { hls.currentLevel = i; });
+  } else if (media.activeStream?.type === 'file') {
+    const source = media.activeStream;
+    const choices = currentStreams.flatMap((s, i) =>
+      s.type === 'file' && s.provider === source.provider && s.providerName === source.providerName && s.quality ? [[i, s.quality]] : []);
+    menu('Quality', choices, currentStreams.indexOf(source), switchRendition);
+  }
+}
+
+function switchRendition(i) {
+      const time = media.currentTime;
+      const paused = media.paused;
+      playStream(currentStreams[i], i);
+      const token = playToken;
+      media.addEventListener('loadedmetadata', () => {
+        if (token !== playToken) return;
+        seek(time);
+        if (paused) media.pause();
+      }, { once: true });
+}
+
+function subtitleBlob(text) {
+  const clean = text.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n');
+  const vtt = clean.startsWith('WEBVTT') ? clean : 'WEBVTT\n\n' +
+    clean.replace(/^(\d{2}:\d{2}:\d{2}),(\d{3})\s*-->\s*(\d{2}:\d{2}:\d{2}),(\d{3})/gm, '$1.$2 --> $3.$4');
+  return URL.createObjectURL(new Blob([vtt], {type:'text/vtt'}));
+}
+
 function playStream(stream, idx, auto = false) {
   cleanupPlayer();
   const video = document.getElementById('videoPlayer');
   const status = document.getElementById('playerStatus');
   const token = ++playToken;
+  video.activeStream = stream;
+  for (const caption of stream.captions || []) {
+    const track = document.createElement('track');
+    track.kind = 'subtitles';
+    track.label = caption.language || 'Subtitles';
+    track.srclang = caption.language || 'und';
+    const url = proxyUrl({ url: caption.url });
+    if (caption.type === 'srt') {
+      fetch(url).then(r => { if (!r.ok) throw Error(); return r.text(); }).then(text => {
+        if (video.activeStream !== stream || playToken !== token) return;
+        track.src = subtitleBlob(text);
+        video.append(track);
+        renderTrackControls();
+      }).catch(() => {});
+    } else {
+      track.src = url;
+      video.append(track);
+    }
+  }
 
   document.querySelectorAll('.server-btn').forEach(b => b.classList.remove('active'));
   const btn = document.querySelector(`.server-btn[data-idx="${idx}"]`);
@@ -329,6 +444,10 @@ function playStream(stream, idx, auto = false) {
       const hls = new Hls();
       hls.loadSource(src);
       hls.attachMedia(video);
+      for (const event of [Hls.Events.MANIFEST_PARSED, Hls.Events.AUDIO_TRACKS_UPDATED,
+        Hls.Events.SUBTITLE_TRACKS_UPDATED, Hls.Events.AUDIO_TRACK_SWITCHED, Hls.Events.SUBTITLE_TRACK_SWITCH]) {
+        hls.on(event, () => renderTrackControls(hls));
+      }
       hls.on(Hls.Events.MANIFEST_PARSED, () => { video.play().catch(() => {}); });
       hls.on(Hls.Events.ERROR, (_e, data) => { if (data.fatal) fail(); });
       video._hls = hls;
@@ -341,6 +460,7 @@ function playStream(stream, idx, auto = false) {
     video.play().catch(() => {});
   }
   status.textContent = 'loading...';
+  renderTrackControls();
 }
 
 function qualityNum(s) {
@@ -351,9 +471,9 @@ function renderServerBar(streams) {
   const bar = document.getElementById('serverBar');
   const best = new Map();
 
-  // One button per server, keeping its highest quality; unlabeled mirrors stay separate
+  // Keep distinct renditions available for playback.
   for (const s of streams) {
-    const key = s.providerName + ':' + s.type + (s.quality ? '' : ':' + s.url);
+    const key = JSON.stringify([s.providerName, s.type, s.url, s.quality]);
     const cur = best.get(key);
     if (!cur || qualityNum(s) > qualityNum(cur)) best.set(key, s);
   }
@@ -416,6 +536,69 @@ document.addEventListener('keydown', (e) => {
   }
 });
 
+const byId = id => document.getElementById(id);
+const media = byId('videoPlayer');
+byId('addSubtitle').onclick = () => byId('subtitleFile').click();
+byId('subtitleFile').onchange = async e => {
+  const file = e.target.files[0];
+  e.target.value = '';
+  const token = playToken;
+  if (!file || !media.activeStream) return;
+  const text = await file.text();
+  if (token !== playToken || !media.activeStream) return;
+  const track = document.createElement('track');
+  track.kind = 'subtitles';
+  track.label = file.name;
+  track.src = subtitleBlob(text);
+  if (media._hls) media._hls.subtitleTrack = -1;
+  for (const t of Array.from(media.textTracks)) if (['subtitles','captions'].includes(t.kind)) t.mode = 'disabled';
+  media.append(track);
+  track.track.mode = 'showing';
+  renderTrackControls();
+};
+const overlay = byId('playerOverlay');
+function timestamp(value) {
+  const seconds = Math.floor(Number.isFinite(value) ? value : 0);
+  return Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0');
+}
+function syncPlayback() {
+  const duration = Number.isFinite(media.duration) ? media.duration : 0;
+  byId('playPause').textContent = media.paused ? 'Play' : 'Pause';
+  byId('timeline').disabled = !duration;
+  byId('timeline').max = duration;
+  byId('timeline').value = media.currentTime;
+  byId('timeReadout').textContent = timestamp(media.currentTime) + ' / ' + timestamp(duration);
+  byId('volume').value = media.muted ? 0 : media.volume;
+  byId('mute').textContent = media.muted ? 'Unmute' : 'Mute';
+  byId('speed').value = media.playbackRate;
+}
+for (const event of ['play','pause','timeupdate','durationchange','volumechange','ratechange','emptied']) {
+  media.addEventListener(event, syncPlayback);
+}
+media.addEventListener('loadedmetadata', () => renderTrackControls());
+for (const list of [media.textTracks, media.audioTracks]) {
+  for (const event of ['addtrack','removetrack','change']) list?.addEventListener(event, () => renderTrackControls());
+}
+function togglePlay() {
+  if (media.paused) media.play().catch(() => {});
+  else media.pause();
+}
+function seek(time) {
+  if (Number.isFinite(media.duration)) media.currentTime = Math.max(0, Math.min(media.duration, time));
+}
+byId('playPause').onclick = media.onclick = togglePlay;
+byId('timeline').oninput = e => seek(Number(e.target.value));
+byId('rewind').onclick = () => seek(media.currentTime - 10);
+byId('forward').onclick = () => seek(media.currentTime + 10);
+byId('mute').onclick = () => { media.muted = !media.muted; };
+byId('volume').oninput = e => { media.volume = Number(e.target.value); media.muted = false; };
+byId('speed').onchange = e => { media.defaultPlaybackRate = media.playbackRate = Number(e.target.value); };
+byId('fullscreen').hidden = !document.fullscreenEnabled;
+byId('fullscreen').onclick = () => (document.fullscreenElement ? document.exitFullscreen() : overlay.requestFullscreen()).catch(() => {});
+document.addEventListener('fullscreenchange', () => { byId('fullscreen').textContent = document.fullscreenElement ? 'Exit fullscreen' : 'Fullscreen'; });
+byId('pip').hidden = !document.pictureInPictureEnabled;
+byId('pip').onclick = () => (document.pictureInPictureElement ? document.exitPictureInPicture() : media.requestPictureInPicture()).catch(() => {});
+syncPlayback();
 loadTrending();
 </script>
 </body>
