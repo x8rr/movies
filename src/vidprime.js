@@ -1,3 +1,4 @@
+import { sourceCaptions } from "./source-tracks.js";
 const UA =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 const BASE = "https://vidprime.top";
@@ -30,6 +31,7 @@ async function fetchServer(key, label, type, tmdbId, season, episode) {
       url,
       type: /\.mp4(\?|$)/.test(url) ? "file" : "hls",
       provider: "vidprime",
+      captions: sourceCaptions(data, data.sources[0], r.url || page),
       providerName: `VidPrime ${label}`,
       headers: { Referer: BASE + "/", Origin: BASE },
     };

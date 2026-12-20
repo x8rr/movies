@@ -86,6 +86,8 @@ function convert(stream, id, name) {
   const base = {
     provider: id,
     providerName: name,
+    captions: (stream.captions || []).filter(c => ["srt", "vtt"].includes(c.type) && /^https?:\/\//i.test(c.url))
+      .map(({ url, language, type }) => ({ url, language, type })),
     ...(Object.keys(headers).length ? { headers } : {}),
   };
   if (stream.type === "hls") return [{ ...base, url: stream.playlist, type: "hls" }];

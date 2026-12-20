@@ -96,6 +96,7 @@ function mk(server, url, { type, q, headers, label } = {}) {
     url: url.trim().replace(/\s+/g, ""),
     type: type === "mp4" ? "file" : "hls",
     provider: "vidnest",
+    language: label,
     providerName: `VidNest ${server[0].toUpperCase()}${server.slice(1)}${label ? ` (${label})` : ""}`,
   };
   const qq = quality(q);

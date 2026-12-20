@@ -1,3 +1,4 @@
+import { sourceCaptions } from "./source-tracks.js";
 import { RotatingKey, fetchPageScripts, stringLiterals } from "./keys.js";
 
 const UA =
@@ -36,6 +37,7 @@ export async function vidsparkExtract(type, tmdbId, season, episode) {
         url: s.url,
         type: s.url.includes(".m3u8") ? "hls" : "file",
         provider: "vidspark",
+        captions: sourceCaptions(data, s, resp.url || BASE + path),
         providerName: "VidSpark",
         headers: { Referer: BASE + "/", Origin: BASE },
       }));
