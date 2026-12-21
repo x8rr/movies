@@ -99,18 +99,21 @@ const MAX_CHUNK = 8 * 1024 * 1024;
 
 // A stream's `headers` are sent on every upstream request; a null value removes a
 // default header instead (some CDNs reject any Referer at all).
-function parseHeaders(raw) {
-  if (!raw) return {};
-  try {
-    const h = JSON.parse(raw);
-    return Object.fromEntries(
-      Object.entries(h).filter(
-        ([k, v]) => (typeof v === "string" || v === null) && !BLOCKED_HEADERS.has(k.toLowerCase()),
-      ),
-    );
-  } catch {
-    return {};
+function parseHeaders(raw, query = {}) {
+  let parsed = {};
+  if (raw) {
+    try { parsed = JSON.parse(raw); } catch { parsed = {}; }
   }
+  // The site sends provider headers as h_<header-name> query parameters.
+  // Retain JSON support for older clients; explicit h_ values take precedence.
+  for (const [key, value] of Object.entries(query)) {
+    if (key.startsWith("h_") && typeof value === "string") parsed[key.slice(2)] = value;
+  }
+  return Object.fromEntries(
+    Object.entries(parsed).filter(
+      ([k, v]) => (typeof v === "string" || v === null) && !BLOCKED_HEADERS.has(k.toLowerCase()),
+    ),
+  );
 }
 
 // Proxy endpoint — solves CORS for HLS streams
@@ -122,7 +125,7 @@ router.get("/proxy", async (req, res) => {
   res.on("close", () => ac.abort());
 
   try {
-    const headers = upstreamHeaders(url, parseHeaders(req.query.headers));
+    const headers = upstreamHeaders(url, parseHeaders(req.query.headers, req.query));
     // Bun's fetch buffers bodies without backpressure, so an open-ended range on a
     // multi-GB mp4 would pull the whole file into RAM — serve it in bounded chunks
     const range = req.headers.range?.match(/^bytes=(\d+)-(\d*)$/);
