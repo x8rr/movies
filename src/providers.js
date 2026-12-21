@@ -173,10 +173,10 @@ async function vidsrcExtract(type, tmdbId, season, episode) {
 
 // Keep provider requests concurrent, but allow the larger VidFast extractor enough time
 // to return its server list. The user-facing response still has a firm 10-second ceiling.
-const PROVIDER_TIMEOUT = 10000;
+const PROVIDER_TIMEOUT = 20000;
 // Let slower, higher-quality mirrors finish after the first candidate without blocking forever.
-const GRACE_AFTER_FIRST = 8000;
-const HARD_DEADLINE = 10000;
+const GRACE_AFTER_FIRST = 18000;
+const HARD_DEADLINE = 20000;
 const CHECK_TIMEOUT = 5000;
 const PREFERRED_HEAD_START_MS = 500;
 const MAX_HLS_VARIANT_PROBES = 6;
