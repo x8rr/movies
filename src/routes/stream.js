@@ -3,7 +3,7 @@ import { Readable } from "stream";
 import { tmdb } from "../tmdb.js";
 import { PROVIDERS, upstreamHeaders } from "../providers.js";
 import { listPstream } from "../pstream.js";
-import { scrapeStreams } from "../stream-service.js";
+import { recordDecodedStream, scrapeStreams } from "../stream-service.js";
 import { rankStreams } from "../stremio-streams.js";
 import { rewriteHlsPlaylist } from "../hls-proxy.js";
 
@@ -54,6 +54,24 @@ router.get("/tv/:id", async (req, res) => {
 
 router.get("/tv/:id/season/:season", async (req, res) => {
   res.json(await tmdb(`/tv/${req.params.id}/season/${req.params.season}`));
+});
+
+// Browser videoWidth/videoHeight is stronger than a provider's text label or
+// playlist declaration. Only URLs already present in the discovery cache are accepted.
+router.post("/stream/observation", (req, res) => {
+  const stream = recordDecodedStream(req.body);
+  if (!stream) return res.status(404).json({ error: "No cached stream matched these dimensions" });
+  res.json({
+    ok: true,
+    observation: {
+      url: stream.url,
+      width: stream.decodedWidth,
+      height: stream.decodedHeight,
+      pixels: stream.decodedPixels,
+      qualityEvidence: stream.qualityEvidence,
+      decodedAt: stream.decodedAt,
+    },
+  });
 });
 
 router.get("/stream/movie/:tmdbId", async (req, res) => {

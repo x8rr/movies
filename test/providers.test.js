@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { childUrl, firstPlayable, probeStream, scrapeAll } from "../src/providers.js";
+import { childUrl, firstPlayable, orderProviderTasks, probeStream, scrapeAll } from "../src/providers.js";
 
 const originalFetch = globalThis.fetch;
 
@@ -8,6 +8,21 @@ afterEach(() => {
 });
 
 describe("provider stream checks", () => {
+  test("orders VidFast, VidLink and Lookmovie before fallbacks without changing ranking", () => {
+    const tasks = [
+      { id: "other", name: "Other" },
+      { id: "lookmovie", name: "Lookmovie" },
+      { id: "vidlink", name: "VidLink" },
+      { id: "vidfast", name: "VidFast" },
+    ];
+    expect(orderProviderTasks(tasks).map((task) => task.id)).toEqual([
+      "vidfast",
+      "vidlink",
+      "lookmovie",
+      "other",
+    ]);
+  });
+
   test("carries signed same-host query parameters to relative HLS children", () => {
     expect(
       childUrl("variants/2160.m3u8", "https://media.example/master.m3u8?token=a&signature=b"),

@@ -1,9 +1,14 @@
 import { upstreamHeaders } from "./providers.js";
 import {
+  availabilityRank,
+  confirmedQualityDimensions,
+  confirmedQualityHeight,
+  confirmedQualityPixels,
   estimateHlsSizeBytes,
+  preferredProviderRank,
+  qualityEvidenceRank,
   qualityGrade,
   qualityGradeValue,
-  streamBandwidthMbps,
   streamQualityDisplay,
   streamQualityHeight,
   streamQualityLabel,
@@ -106,15 +111,6 @@ function advertisedBandwidth(stream) {
   return Number.isFinite(value) && value > 0 ? value : 0;
 }
 
-function providerReliabilityBonus(stream) {
-  const provider = `${stream?.providerName || ""} ${stream?.provider || ""}`.toLowerCase();
-  if (/\bvidfast\b/.test(provider)) return 7;
-  if (/\bvidcore\b/.test(provider)) return 6;
-  if (/\bvidup\b/.test(provider)) return 5;
-  if (/\bvidlink\b/.test(provider)) return 3;
-  return 0;
-}
-
 function availabilityBonus(stream) {
   const status = String(stream?.availabilityStatus || stream?.availability || "").toLowerCase();
   if (["verified", "working", "playable"].includes(status)) return 8;
@@ -123,10 +119,14 @@ function availabilityBonus(stream) {
 }
 
 export function streamRankScore(stream) {
-  const height = streamQualityHeight(stream);
-  const resolutionScore = height >= 4320 ? 70 : height >= 2160 ? 60 : height >= 1440 ? 50 : height >= 1080 ? 40 : height >= 720 ? 30 : height > 0 ? 18 : 12;
-  const gradeScore = (qualityGradeValue(stream.qualityGrade || qualityGrade(stream)) - 1) * 8;
-  const mbps = streamBandwidthMbps(stream);
+  const height = confirmedQualityHeight(stream);
+  const advertisedHeight = streamQualityHeight(stream);
+  // Advertised labels contribute no positive resolution or grade score. They can
+  // only trigger cautious penalties such as CAM or a suspiciously tiny "4K" file.
+  const resolutionScore = height >= 4320 ? 70 : height >= 2160 ? 60 : height >= 1440 ? 50 : height >= 1080 ? 40 : height >= 720 ? 30 : height > 0 ? 18 : 0;
+  const gradeScore = height ? (qualityGradeValue(stream.qualityGrade || qualityGrade(stream)) - 1) * 8 : 0;
+  const verifiedBits = Number(stream?.verifiedBandwidth) || 0;
+  const mbps = height && verifiedBits > 0 ? verifiedBits / 1_000_000 : null;
   const sizeGb = (streamSizeBytes(stream) || 0) / GIB;
   const metricScore = mbps
     ? Math.min(10, Math.log2(mbps + 1) * 2)
@@ -135,15 +135,26 @@ export function streamRankScore(stream) {
       : 0;
   const hdrBonus = height >= 2160 && hasHdr10Fallback(stream) ? 3 : 0;
   const poorRelease = /\b(?:360p|480p|cam(?:rip)?|telesync|ts|screener|hdcam(?:rip)?|hdts)\b/i.test(streamDescriptor(stream));
-  const tinyUhdFile = height >= 2160 && isFileStream(stream) && sizeGb > 0 && sizeGb < 0.1;
+  const tinyUhdFile = advertisedHeight >= 2160 && isFileStream(stream) && sizeGb > 0 && sizeGb < 0.1;
   const qualityPenalty = (poorRelease ? 24 : 0) + (tinyUhdFile ? 45 : 0);
-  return resolutionScore + gradeScore + metricScore + hdrBonus + availabilityBonus(stream) + providerReliabilityBonus(stream) - qualityPenalty;
+  return resolutionScore + gradeScore + metricScore + hdrBonus + availabilityBonus(stream) - qualityPenalty;
 }
 
 export function compareStreamQuality(a, b) {
+  // Hard quality gates come before every heuristic and every provider preference.
+  const heightDifference = confirmedQualityHeight(b) - confirmedQualityHeight(a);
+  if (heightDifference) return heightDifference;
+  const pixelDifference = confirmedQualityPixels(b) - confirmedQualityPixels(a);
+  if (pixelDifference) return pixelDifference;
+  const evidenceDifference = qualityEvidenceRank(b) - qualityEvidenceRank(a);
+  if (evidenceDifference) return evidenceDifference;
+  const availabilityDifference = availabilityRank(b) - availabilityRank(a);
+  if (availabilityDifference) return availabilityDifference;
   const scoreDifference = streamRankScore(b) - streamRankScore(a);
   if (scoreDifference) return scoreDifference;
-  return streamQualityHeight(b) - streamQualityHeight(a);
+  const preferenceDifference = preferredProviderRank(a) - preferredProviderRank(b);
+  if (preferenceDifference) return preferenceDifference;
+  return String(a?.url || "").localeCompare(String(b?.url || ""));
 }
 
 async function responseSize(response) {
@@ -190,11 +201,22 @@ function describeStream(stream) {
   const estimatedSizeBytes =
     Number(stream?.estimatedSizeBytes) ||
     (stream?.type === "hls" ? estimateHlsSizeBytes(bandwidth, durationSeconds) : null);
+  const confirmed = confirmedQualityDimensions(stream);
+  const advertisedQuality = streamQualityLabel(stream) || stream.quality || null;
   const copy = {
     ...stream,
-    quality: streamQualityLabel(stream) || stream.quality,
-    qualityDisplay: streamQualityDisplay(stream),
-    qualityGrade: qualityGrade({ ...stream, estimatedSizeBytes }),
+    advertisedQuality,
+    quality: confirmed.height ? `${confirmed.height}p` : "Unmeasured",
+    qualityDisplay: confirmed.height
+      ? streamQualityDisplay(stream)
+      : advertisedQuality
+        ? `${advertisedQuality} advertised · unverified`
+        : "Resolution unverified",
+    qualityGrade: confirmed.height ? qualityGrade({ ...stream, estimatedSizeBytes }) : "Unverified",
+    qualityEvidence: confirmed.evidence,
+    confirmedWidth: confirmed.width,
+    confirmedHeight: confirmed.height,
+    confirmedPixels: confirmed.pixels,
     availabilityStatus: stream.availabilityStatus || stream.availability || "Unverified",
   };
   if (bandwidth) copy.bandwidthMbps = Number((bandwidth / 1_000_000).toFixed(2));

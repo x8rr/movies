@@ -13,7 +13,7 @@ import { vidprimeExtract } from "./vidprime.js";
 import { hexaExtract } from "./hexa.js";
 import { xpassExtract } from "./xpass.js";
 import { autoembedExtract } from "./autoembed.js";
-import { hlsPlaylistInfo, qualityHeight } from "./quality.js";
+import { hlsPlaylistInfo, preferredProviderRank, qualityHeight } from "./quality.js";
 
 const UA =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
@@ -178,6 +178,7 @@ const PROVIDER_TIMEOUT = 10000;
 const GRACE_AFTER_FIRST = 8000;
 const HARD_DEADLINE = 10000;
 const CHECK_TIMEOUT = 5000;
+const PREFERRED_HEAD_START_MS = 500;
 const MAX_HLS_VARIANT_PROBES = 6;
 const streamProbeCache = new WeakMap();
 // smaller than any real media segment; dead hosts often swap segments for 1x1 PNGs
@@ -246,10 +247,10 @@ const PROVIDERS = [
     extract: firstPlayable(vidfastExtract, vidcoreExtract, vidupExtract),
     timeout: HARD_DEADLINE,
   },
+  { id: "vidlink", name: "VidLink", extract: vidlinkExtract },
   // autoembed.me is a second front door to vidsrc.sh's backend (same files, same hosts),
   // so it's only asked when vidsrc itself comes back empty.
   { id: "vidsrc", name: "VidSrc", extract: firstNonEmpty(vidsrcExtract, autoembedExtract) },
-  { id: "vidlink", name: "VidLink", extract: vidlinkExtract },
   { id: "cinesrc", name: "CineSrc", extract: cinesrcExtract },
   { id: "vidspark", name: "VidSpark", extract: vidsparkExtract },
   { id: "vixsrc", name: "VixSrc", extract: vixsrcExtract },
@@ -482,9 +483,15 @@ export async function probeStream(stream) {
   return status;
 }
 
-// tasks: [{ id, extract }] — providers run concurrently. Candidates are published before
-// validation when possible; definite dead links are removed and transient checks are retained.
+// tasks: [{ id, extract }] — preferred providers receive a short head start, then
+// every fallback runs concurrently. Final ranking is independent of this probe order.
+export function orderProviderTasks(tasks) {
+  return [...tasks].sort((a, b) => preferredProviderRank(a) - preferredProviderRank(b));
+}
+
 export async function scrapeAll(type, tmdbId, season, episode, tasks = PROVIDERS, onSettled) {
+  tasks = orderProviderTasks(tasks);
+  const hasPreferredTask = tasks.some((task) => preferredProviderRank(task) < 100);
   const slots = tasks.map(() => []);
   let onCandidate = () => {};
   const collect = () => slots.flatMap((slot) => slot.filter(Boolean));
@@ -511,6 +518,9 @@ export async function scrapeAll(type, tmdbId, season, episode, tasks = PROVIDERS
 
   const work = tasks.map((provider, i) =>
     Promise.resolve()
+      .then(() => hasPreferredTask && preferredProviderRank(provider) >= 100
+        ? new Promise((resolve) => setTimeout(resolve, PREFERRED_HEAD_START_MS))
+        : undefined)
       .then(() => provider.extract(type, tmdbId, season, episode, (streams, replace) => publish(i, streams, replace)))
       .then(async (streams) => {
         const candidates = Array.isArray(streams) ? streams.filter((stream) => stream?.url) : [];

@@ -7,10 +7,11 @@ A lightweight self-hosted movie streaming API with a web UI and a stream-only [S
 
 ## Source discovery and playback
 
-- Providers are searched concurrently. The VidFast family is tried first (VidFast, then VidCore/VidUp as fallback front doors); returned sources are ranked by available quality metadata, availability, and provider preference rather than relying only on provider order.
+- VidFast, VidLink, and Lookmovie (when supplied by an enabled extractor) receive a 500 ms probe head start before fallbacks run concurrently. This order is only a tie-breaker: a confirmed higher-resolution fallback always outranks a preferred lower-resolution source.
 - HLS checks inspect master playlists and probe high-quality variants first, trying another variant when the advertised one is definitely dead. The proxy rewrites child playlists, segments, keys, and initialization maps, preserving same-host signed query parameters and provider headers.
 - Clearly dead sources are removed. Sources with missing metadata or transient probe failures remain available and are marked **Unverified**.
-- Results are labeled **Excellent**, **Good**, **Medium**, or **Bad** using available resolution, HLS bitrate, and direct-file size. HLS labels distinguish a higher advertised master-playlist resolution from the highest variant that passed the playlist/segment probe. After playback starts, the web player reads the actual decoded frame dimensions from the video element and tracks adaptive HLS rendition changes; Stremio can only show the server-side advertised/verified metadata. These checks report dimensions, not perceptual quality; an upscale can still be labeled 2160p.
+- Ranking uses **confirmed dimensions first**: decoded browser pixels, then HLS resolution whose child playlist and media segment passed probing, followed by evidence strength, availability, bitrate/grade, and finally provider preference. Plain `quality: "1080p"` labels, provider names, filenames, and unverified variant metadata contribute no confirmed height or pixels. Unmeasured sources remain available but cannot outrank confirmed higher-quality sources.
+- Results expose `confirmedWidth`, `confirmedHeight`, `confirmedPixels`, and `qualityEvidence` alongside the advertised metadata. HLS labels distinguish a higher advertised master-playlist resolution from the highest variant that passed the playlist/segment probe. After playback starts, a client can report actual decoded dimensions through the observation endpoint; an upscale can still have large dimensions, so these checks do not claim perceptual quality.
 - Low-resolution and CAM/TS-labeled sources are retained but ranked lower. Small files labeled 4K are also retained and penalized rather than silently discarded.
 - The web player automatically tries the next ranked source after a playback error or startup timeout. Stremio receives up to 32 ranked streams.
 - The Titan OS Dolby Vision compatibility rule remains: Dolby Vision streams without an HDR10-compatible fallback are excluded.
@@ -52,6 +53,7 @@ The addon provides streams only; browse titles with Stremio's built-in Cinemeta 
 
 - `GET /api/stream/movie/:tmdbId` — scrape, grade, and rank movie streams.
 - `GET /api/stream/tv/:tmdbId/:season/:episode` — scrape, grade, and rank episode streams.
+- `POST /api/stream/observation` — merge browser `videoWidth`/`videoHeight` evidence into an existing cached stream. Unknown URLs and invalid dimensions are rejected.
 - `GET /api/proxy?url=&headers=` — CORS playback proxy; rewrites HLS child references, forwards provider headers, and supports byte ranges for direct files.
 - `GET /api/sources` — list enabled scraping providers.
 - `GET /manifest.json` — Stremio addon manifest.

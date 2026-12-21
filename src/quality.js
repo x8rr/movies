@@ -95,6 +95,76 @@ export function streamQualityHeight(stream) {
   );
 }
 
+/**
+ * Resolution evidence strong enough for ranking. Provider labels, filenames and
+ * unverified variant metadata are deliberately excluded. HLS evidence is set only
+ * after a child playlist and a real media segment pass probeStream().
+ */
+export function confirmedQualityDimensions(stream) {
+  const decodedWidth = Number(stream?.decodedWidth || stream?.actualWidth) || 0;
+  const decodedHeight = Number(stream?.decodedHeight || stream?.actualHeight) || 0;
+  const validDimensions = (width, height) =>
+    Number.isInteger(width) && Number.isInteger(height) &&
+    width >= 16 && height >= 16 && width <= 16384 && height <= 16384;
+
+  if (stream?.qualityEvidence === "decoded" && validDimensions(decodedWidth, decodedHeight)) {
+    return {
+      width: decodedWidth,
+      height: decodedHeight,
+      pixels: decodedWidth * decodedHeight,
+      evidence: "decoded",
+    };
+  }
+
+  const available = String(stream?.availabilityStatus || "").toLowerCase() === "verified";
+  const height = qualityHeight(stream?.verifiedQuality);
+  if (stream?.type === "hls" && available && height) {
+    const variants = Array.isArray(stream?.workingHlsVariants) ? stream.workingHlsVariants : [];
+    const variant = [...variants]
+      .filter((item) => !qualityHeight(item?.quality) || qualityHeight(item.quality) === height)
+      .sort((a, b) => (Number(b?.width) * Number(b?.height)) - (Number(a?.width) * Number(a?.height)))[0];
+    const width = Number(variant?.width) || 0;
+    return {
+      width,
+      height,
+      pixels: width > 0 ? width * height : 0,
+      evidence: "hls-segment",
+    };
+  }
+
+  return { width: 0, height: 0, pixels: 0, evidence: "unverified" };
+}
+
+export function confirmedQualityHeight(stream) {
+  return confirmedQualityDimensions(stream).height;
+}
+
+export function confirmedQualityPixels(stream) {
+  return confirmedQualityDimensions(stream).pixels;
+}
+
+export function qualityEvidenceRank(stream) {
+  return confirmedQualityDimensions(stream).evidence === "decoded" ? 2 :
+    confirmedQualityDimensions(stream).evidence === "hls-segment" ? 1 : 0;
+}
+
+export function availabilityRank(stream) {
+  const status = String(stream?.availabilityStatus || "").toLowerCase();
+  if (["verified", "working", "playable"].includes(status)) return 2;
+  if (["broken", "failed", "unavailable"].includes(status)) return 0;
+  return 1;
+}
+
+/** Preferred providers break ties only; they can never outrank confirmed pixels. */
+export function preferredProviderRank(stream) {
+  const provider = `${stream?.providerName || stream?.name || ""} ${stream?.provider || stream?.id || ""}`
+    .toLowerCase().replace(/[^a-z0-9]/g, "");
+  if (/vidfast|vidcore|vidup/.test(provider)) return 0;
+  if (/vidlink/.test(provider)) return 1;
+  if (/lookmovie/.test(provider)) return 2;
+  return 100;
+}
+
 export function streamQualityLabel(stream) {
   const height = streamQualityHeight(stream);
   return height ? `${height}p` : null;
