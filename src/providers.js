@@ -388,13 +388,18 @@ async function probeHlsUrl(stream, url, depth, state) {
           stream.hlsVerifiedVariantUrl = result.mediaPlaylistUrl || child;
           stream.hlsVerifiedVariantHasAudioGroup = Boolean(variant.audioGroup);
         }
-        // One verified high-quality variant is enough to accept this master. We still
-        // keep the full list for the client so it can adapt down when conditions change.
-        if (workingVariants.length >= 1) break;
       }
     }
 
+    workingVariants.sort((a, b) => b.height - a.height || b.bandwidth - a.bandwidth);
     stream.workingHlsVariants = workingVariants;
+    const best = workingVariants[0];
+    if (best) {
+      stream.verifiedQuality = best.quality || (best.height ? String(best.height) + "p" : stream.verifiedQuality);
+      stream.verifiedBandwidth = best.bandwidth || best.averageBandwidth || stream.verifiedBandwidth;
+      stream.hlsVerifiedVariantUrl = childUrl(best.uri, finalUrl, new URL(finalUrl).searchParams.get("token"));
+      stream.hlsVerifiedVariantHasAudioGroup = Boolean(best.audioGroup);
+    }
     if (workingVariants.length) return { status: "Verified", quality: stream.verifiedQuality };
     return { status: state.transientFailure ? "Unverified" : "Unverified" };
   }
