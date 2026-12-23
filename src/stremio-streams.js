@@ -227,9 +227,12 @@ function describeStream(stream) {
 }
 
 /** Probe direct-file sizes, retain uncertain sources, grade everything, and sort best-first. */
-export async function rankStreams(streams) {
+export async function rankStreams(streams, { verifiedOnly = false } = {}) {
   const candidates = streams.filter((stream) => {
     if (!isCompatibleStream(stream)) return false;
+    if (verifiedOnly && (stream.availabilityStatus !== "Verified" ||
+      /\b(?:trailer|cam(?:rip)?|telesync|screener|hdcam(?:rip)?|hdts|workprint)\b/i.test(streamDescriptor(stream)) ||
+      (isFileStream(stream) && contentLength(stream) > 0 && contentLength(stream) < 10 * 1024 * 1024))) return false;
     try {
       const url = new URL(stream.url);
       return url.protocol === "http:" || url.protocol === "https:";
@@ -238,7 +241,7 @@ export async function rankStreams(streams) {
     }
   });
   const sizeCandidates = [...candidates]
-    .filter((stream) => isFileStream(stream) && !contentLength(stream))
+    .filter((stream) => !verifiedOnly && isFileStream(stream) && !contentLength(stream))
     .sort(compareStreamQuality)
     .slice(0, MAX_HEAD_PROBES);
 

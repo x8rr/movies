@@ -76,8 +76,8 @@ router.post("/stream/observation", (req, res) => {
 
 router.get("/stream/movie/:tmdbId", async (req, res) => {
   try {
-    const streams = await scrapeStreams("movie", req.params.tmdbId);
-    res.json({ streams: await rankStreams(streams) });
+    const streams = await scrapeStreams("movie", req.params.tmdbId, undefined, undefined, { refresh: req.query.refresh === "1" });
+    res.json({ streams: await rankStreams(streams, { verifiedOnly: true }) });
   } catch (e) {
     res.status(500).json({ error: e.message });
   }
@@ -86,8 +86,8 @@ router.get("/stream/movie/:tmdbId", async (req, res) => {
 router.get("/stream/tv/:tmdbId/:season/:episode", async (req, res) => {
   const { tmdbId, season, episode } = req.params;
   try {
-    const streams = await scrapeStreams("tv", tmdbId, season, episode);
-    res.json({ streams: await rankStreams(streams) });
+    const streams = await scrapeStreams("tv", tmdbId, season, episode, { refresh: req.query.refresh === "1" });
+    res.json({ streams: await rankStreams(streams, { verifiedOnly: true }) });
   } catch (e) {
     res.status(500).json({ error: e.message });
   }
@@ -102,7 +102,7 @@ const MAX_CHUNK = 8 * 1024 * 1024;
 function parseHeaders(raw, query = {}) {
   let parsed = {};
   if (raw) {
-    try { parsed = JSON.parse(raw); } catch { parsed = {}; }
+    try { parsed = { ...JSON.parse(raw) }; } catch { parsed = {}; }
   }
   // The site sends provider headers as h_<header-name> query parameters.
   // Retain JSON support for older clients; explicit h_ values take precedence.

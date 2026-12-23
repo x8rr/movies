@@ -389,20 +389,18 @@ function playStream(stream, idx, auto = false) {
       playStream(currentStreams[next], next, true);
       status.textContent = `${stream.providerName || 'This source'} failed${reason ? ` — ${reason}` : ''}; trying another source...`;
     } else if (auto && !refetched) {
-      // slower providers finish after the first response; pick them up
       refetched = true;
-      status.textContent = 'looking for more servers...';
+      status.textContent = 'refreshing stream links...';
       const path = currentPath;
-      api(path).then((data) => {
+      api(path + '?refresh=1').then((data) => {
         if (token !== playToken || path !== currentPath) return;
-        const known = new Set(currentStreams.map(s => s.url));
-        const fresh = (data.streams || []).filter(s => !known.has(s.url));
+        const fresh = data.streams || [];
         if (!fresh.length) { status.textContent = 'all servers failed'; return; }
-        renderServerBar([...currentStreams, ...fresh]);
-        const nextIndex = currentStreams.findIndex(candidate => !candidate.dead);
-        if (nextIndex >= 0) playStream(currentStreams[nextIndex], nextIndex, true);
-        else status.textContent = 'all servers failed';
-      }).catch(() => { status.textContent = 'all servers failed'; });
+        renderServerBar(fresh);
+        playStream(currentStreams[0], 0, true);
+      }).catch(() => {
+        if (token === playToken && path === currentPath) status.textContent = 'all servers failed';
+      });
     } else {
       status.textContent = reason
         ? `${reason[0].toUpperCase()}${reason.slice(1)}. Try another server.`
@@ -517,13 +515,9 @@ function renderServerBar(streams) {
   const uniqueByUrl = new Map();
   for (const stream of streams) {
     const key = stream.url || `${stream.providerName}:${stream.quality}:${stream.type}`;
-    const current = uniqueByUrl.get(key);
-    if (!current || Number(stream.rankScore || 0) > Number(current.rankScore || 0)) uniqueByUrl.set(key, stream);
+    if (!uniqueByUrl.has(key)) uniqueByUrl.set(key, stream);
   }
-  const unique = [...uniqueByUrl.values()].sort((a, b) => {
-    const compatibility = Number(Boolean(streamPlaybackWarning(a))) - Number(Boolean(streamPlaybackWarning(b)));
-    return compatibility || Number(b.rankScore || 0) - Number(a.rankScore || 0);
-  });
+  const unique = [...uniqueByUrl.values()];
   currentStreams = unique;
   bar.replaceChildren();
 
@@ -569,9 +563,11 @@ async function watchContent(id, type, title, season, episode) {
     : `/api/stream/tv/${id}/${season}/${episode}`;
   currentPath = path;
   refetched = false;
+  const token = playToken;
 
   try {
     const data = await api(path);
+    if (token !== playToken || path !== currentPath) return;
     const streams = data.streams || [];
 
     if (!streams.length) {
@@ -582,7 +578,7 @@ async function watchContent(id, type, title, season, episode) {
     renderServerBar(streams);
     playStream(currentStreams[0], 0, true);
   } catch (e) {
-    status.textContent = 'error: ' + e.message;
+    if (token === playToken && path === currentPath) status.textContent = 'error: ' + e.message;
   }
 }
 

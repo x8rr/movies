@@ -13,7 +13,7 @@ import { vidprimeExtract } from "./vidprime.js";
 import { hexaExtract } from "./hexa.js";
 import { xpassExtract } from "./xpass.js";
 import { autoembedExtract } from "./autoembed.js";
-import { hlsPlaylistInfo, preferredProviderRank, qualityHeight } from "./quality.js";
+import { hlsPlaylistInfo, preferredProviderRank } from "./quality.js";
 
 const UA =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
@@ -171,15 +171,13 @@ async function vidsrcExtract(type, tmdbId, season, episode) {
   }
 }
 
-// Keep provider requests concurrent, but allow the larger VidFast extractor enough time
-// to return its server list. The user-facing response still has a firm 10-second ceiling.
-const PROVIDER_TIMEOUT = 20000;
-// Let slower, higher-quality mirrors finish after the first candidate without blocking forever.
-const GRACE_AFTER_FIRST = 18000;
-const HARD_DEADLINE = 20000;
-const CHECK_TIMEOUT = 5000;
-const PREFERRED_HEAD_START_MS = 500;
-const MAX_HLS_VARIANT_PROBES = 6;
+// Independent providers overlap, with a small offset for the fallback group.
+const PROVIDER_TIMEOUT = 16000;
+const GRACE_AFTER_FIRST = 9000;
+const HARD_DEADLINE = 18000;
+const CHECK_TIMEOUT = 4500;
+const PREFERRED_HEAD_START_MS = 200;
+const MAX_HLS_VARIANT_PROBES = 8;
 const streamProbeCache = new WeakMap();
 // smaller than any real media segment; dead hosts often swap segments for 1x1 PNGs
 const MIN_SEGMENT_BYTES = 1024;
@@ -302,7 +300,10 @@ async function looksLikeMedia(response) {
   reader.cancel().catch(() => {});
   if (bytes < MIN_SEGMENT_BYTES) return false;
   const head = new TextDecoder().decode(Buffer.concat(chunks).subarray(0, 64)).trimStart();
-  return !head.startsWith("<") && !head.startsWith("{") && !head.startsWith("#EXTM3U");
+  const contentType = response.headers.get("content-type") || "";
+  return !/^(?:image\/|text\/|application\/(?:json|xml))/i.test(contentType) &&
+    !/^(?:[<\{\[]|#EXTM3U|GIF8|RIFF....WEBP)/s.test(head) &&
+    !head.startsWith("\uFFFDPNG");
 }
 
 // Headers for a request to a stream host: browser-ish defaults, overridden by the stream's
@@ -343,7 +344,7 @@ function hardHttpFailure(response) {
 }
 
 async function probeHlsUrl(stream, url, depth, state) {
-  if (depth > 3) return { status: "Unverified" };
+  if (depth > 3 || state.playlists++ >= 24) return { status: "Unverified" };
   let response;
   try {
     response = await state.get(url);
@@ -365,50 +366,47 @@ async function probeHlsUrl(stream, url, depth, state) {
 
   const finalUrl = response.url || url;
   const info = hlsPlaylistInfo(text);
-  recordHlsInfo(stream, info);
+  if (depth === 0) recordHlsInfo(stream, info);
 
   if (info.isMaster) {
     const variants = info.variants
       .filter((variant) => variant.uri)
       .sort((a, b) => b.height - a.height || b.bandwidth - a.bandwidth)
       .slice(0, MAX_HLS_VARIANT_PROBES);
-    const workingVariants = [];
-
-    // A master may list an obsolete 360p URL before a perfectly healthy 4K variant.
-    // Probe the best variants first and continue after a bad one instead of rejecting
-    // the entire provider on its first child playlist.
-    for (const variant of variants) {
-      const child = childUrl(variant.uri, finalUrl, new URL(finalUrl).searchParams.get("token"));
-      const result = await probeHlsUrl(stream, child, depth + 1, state);
-      if (result.status === "Verified") {
-        workingVariants.push(variant);
-        stream.verifiedQuality = variant.quality || result.quality || stream.verifiedQuality;
-        stream.verifiedBandwidth = variant.bandwidth || result.bandwidth || stream.verifiedBandwidth;
-        if (!stream.hlsVerifiedVariantUrl || variant.height > qualityHeight(stream.verifiedQuality)) {
-          stream.hlsVerifiedVariantUrl = result.mediaPlaylistUrl || child;
-          stream.hlsVerifiedVariantHasAudioGroup = Boolean(variant.audioGroup);
-        }
+    const working = (await Promise.all(variants.map(async (variant) => {
+      try {
+        const child = childUrl(variant.uri, finalUrl, new URL(finalUrl).searchParams.get("token"));
+        const result = await probeHlsUrl(stream, child, depth + 1, state);
+        if (result.status === "Verified") return { variant, child, result };
+      } catch {
+        // An invalid child URI cannot invalidate its siblings.
       }
-    }
+      return null;
+    }))).filter(Boolean);
 
-    workingVariants.sort((a, b) => b.height - a.height || b.bandwidth - a.bandwidth);
-    stream.workingHlsVariants = workingVariants;
-    const best = workingVariants[0];
-    if (best) {
-      stream.verifiedQuality = best.quality || (best.height ? String(best.height) + "p" : stream.verifiedQuality);
-      stream.verifiedBandwidth = best.bandwidth || best.averageBandwidth || stream.verifiedBandwidth;
-      stream.hlsVerifiedVariantUrl = childUrl(best.uri, finalUrl, new URL(finalUrl).searchParams.get("token"));
-      stream.hlsVerifiedVariantHasAudioGroup = Boolean(best.audioGroup);
+    const best = working[0];
+    if (!best) return { status: "Unverified" };
+    if (depth === 0) {
+      stream.workingHlsVariants = working.map(({ variant }) => variant);
+      stream.verifiedQuality = best.variant.quality || best.result.quality;
+      stream.verifiedBandwidth = best.variant.bandwidth || best.result.bandwidth;
+      stream.hlsVerifiedVariantUrl = best.child;
+      stream.hlsVerifiedVariantHasAudioGroup = Boolean(best.variant.audioGroup || best.result.hasAudioGroup);
     }
-    if (workingVariants.length) return { status: "Verified", quality: stream.verifiedQuality };
-    return { status: state.transientFailure ? "Unverified" : "Unverified" };
+    return {
+      status: "Verified",
+      quality: best.variant.quality || best.result.quality,
+      bandwidth: best.variant.bandwidth || best.result.bandwidth,
+      duration: best.result.duration,
+      hasAudioGroup: Boolean(best.variant.audioGroup || best.result.hasAudioGroup),
+    };
   }
 
   const uri = firstPlaylistUri(text);
   if (!uri) {
     // A live playlist can be between segment refreshes. It is still worth returning
     // when the playlist itself is valid; the player can retry on its next refresh.
-    return { status: info.hasEndList ? "Unverified" : "Unverified", mediaPlaylistUrl: finalUrl };
+    return { status: "Unverified", mediaPlaylistUrl: finalUrl };
   }
 
   const segmentUrl = childUrl(uri, finalUrl, new URL(finalUrl).searchParams.get("token"));
@@ -420,12 +418,12 @@ async function probeHlsUrl(stream, url, depth, state) {
     return { status: "Unverified", mediaPlaylistUrl: finalUrl };
   }
   if (await looksLikeMedia(segment)) {
-    if (info.durationSeconds && info.hasEndList) stream.hlsDurationSeconds = info.durationSeconds;
+    const duration = info.hasEndList ? info.durationSeconds : null;
     return {
       status: "Verified",
       quality: stream.verifiedQuality || info.quality,
       bandwidth: stream.verifiedBandwidth || info.bandwidth,
-      mediaPlaylistUrl: finalUrl,
+      duration,
     };
   }
   if (hardHttpFailure(segment)) state.hardFailures++;
@@ -447,12 +445,13 @@ export async function probeStream(stream) {
   let status = "Unverified";
   try {
     if (stream.type === "hls") {
-      const state = { get, hardFailures: 0, transientFailure: false };
+      const state = { get, playlists: 0, hardFailures: 0, transientFailure: false };
       const result = await probeHlsUrl(stream, stream.url, 0, state);
       status = result.status;
+      if (result.duration) stream.hlsDurationSeconds = result.duration;
       // If every attempted HLS variant is definitely gone (and none timed out), it's
       // a dead source. Transient/authorization responses remain visible as unverified.
-      if (state.hardFailures >= Math.min(MAX_HLS_VARIANT_PROBES, stream.hlsVariants?.length || 1) && !state.transientFailure) {
+      if (status !== "Verified" && state.hardFailures >= Math.min(MAX_HLS_VARIANT_PROBES, stream.hlsVariants?.length || 1) && !state.transientFailure) {
         status = "Broken";
       }
     } else {
@@ -465,10 +464,11 @@ export async function probeStream(stream) {
 
       if (/mpegurl/i.test(contentType) || head.startsWith("#EXTM3U")) {
         stream.type = "hls";
-        const state = { get, hardFailures: 0, transientFailure: false };
+        const state = { get, playlists: 0, hardFailures: 0, transientFailure: false };
         const result = await probeHlsUrl(stream, stream.url, 0, state);
         status = result.status;
-      } else if (response.ok && !/text\/html|application\/json/i.test(contentType) && !head.startsWith("<") && !head.startsWith("{")) {
+        if (result.duration) stream.hlsDurationSeconds = result.duration;
+      } else if (response.ok && first.value?.length > 0 && !/^(?:image\/|text\/|application\/(?:json|xml))/i.test(contentType) && !/^[<{\[]/.test(head)) {
         status = "Verified";
         if (contentType) stream.mimeType = contentType.split(";")[0];
         const total = response.headers.get("content-range")?.split("/").pop();
@@ -494,7 +494,7 @@ export function orderProviderTasks(tasks) {
   return [...tasks].sort((a, b) => preferredProviderRank(a) - preferredProviderRank(b));
 }
 
-export async function scrapeAll(type, tmdbId, season, episode, tasks = PROVIDERS, onSettled) {
+export async function scrapeAll(type, tmdbId, season, episode, tasks = PROVIDERS) {
   tasks = orderProviderTasks(tasks);
   const hasPreferredTask = tasks.some((task) => preferredProviderRank(task) < 100);
   const slots = tasks.map(() => []);
@@ -518,7 +518,7 @@ export async function scrapeAll(type, tmdbId, season, episode, tasks = PROVIDERS
       }
     }
     slots[index] = [...existing.values()];
-    if (streams?.length) onCandidate();
+    if (slots[index].some((stream) => stream.availabilityStatus === "Verified")) onCandidate();
   };
 
   const work = tasks.map((provider, i) =>
@@ -551,12 +551,6 @@ export async function scrapeAll(type, tmdbId, season, episode, tasks = PROVIDERS
   );
 
   const pending = work.map((promise, i) => withTimeout(promise, tasks[i].timeout ?? PROVIDER_TIMEOUT));
-  if (onSettled) {
-    Promise.allSettled(work)
-      .then(() => onSettled(collect()))
-      .catch(() => {});
-  }
-
   await new Promise((resolve) => {
     let grace = null;
     const hard = setTimeout(() => {
@@ -572,7 +566,7 @@ export async function scrapeAll(type, tmdbId, season, episode, tasks = PROVIDERS
     onCandidate = () => (grace ??= setTimeout(done, GRACE_AFTER_FIRST));
   });
 
-  return collect();
+  return collect().filter((stream) => stream.availabilityStatus === "Verified");
 }
 
 export { PROVIDERS };
