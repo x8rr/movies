@@ -1,5 +1,4 @@
 import { RotatingKey, fetchPageScripts, stringLiterals } from "./keys.js";
-import { qualityLabel } from "./quality.js";
 
 const UA =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
@@ -88,7 +87,8 @@ function pickHeaders(h) {
 }
 
 function quality(q) {
-  return qualityLabel(q) || undefined;
+  const m = /(\d{3,4})p?/i.exec(q || "");
+  return m ? m[1] + "p" : undefined;
 }
 
 function mk(server, url, { type, q, headers, label } = {}) {

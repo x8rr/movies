@@ -1,5 +1,3 @@
-import { qualityLabel } from "./quality.js";
-
 // AutoEmbed (autoembed.me). Its player iframes a "vaplayer" page on a rotating host
 // (va_src.php hands out the current URL with a ?va= gate token). That page embeds a
 // single-use, IP-bound apiToken; the stream-data API answers with stream_urls encrypted by a
@@ -82,7 +80,7 @@ export async function autoembedExtract(type, tmdbId, season, episode) {
     if (typeof urls === "string" && va) urls = await decryptStreamUrls(va, urls);
     if (!Array.isArray(urls) || !urls.length) return [];
 
-    const quality = qualityLabel(j.data.file_name);
+    const quality = j.data.file_name?.match(/\b(2160|1080|720|480)p\b/)?.[0];
     const tokens = new Map(); // one generate.php token per stream host
     const tokenFor = (o) => {
       if (!tokens.has(o)) {

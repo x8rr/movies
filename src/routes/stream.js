@@ -1,11 +1,8 @@
 import { Router } from "express";
 import { Readable } from "stream";
 import { tmdb } from "../tmdb.js";
-import { PROVIDERS, upstreamHeaders } from "../providers.js";
-import { listPstream } from "../pstream.js";
-import { recordDecodedStream, scrapeStreams } from "../stream-service.js";
-import { rankStreams } from "../stremio-streams.js";
-import { rewriteHlsPlaylist } from "../hls-proxy.js";
+import { PROVIDERS, childUrl, scrapeAll, upstreamHeaders } from "../providers.js";
+import { listPstream, pstreamTasks } from "../pstream.js";
 
 const router = Router();
 
@@ -56,28 +53,31 @@ router.get("/tv/:id/season/:season", async (req, res) => {
   res.json(await tmdb(`/tv/${req.params.id}/season/${req.params.season}`));
 });
 
-// Browser videoWidth/videoHeight is stronger than a provider's text label or
-// playlist declaration. Only URLs already present in the discovery cache are accepted.
-router.post("/stream/observation", (req, res) => {
-  const stream = recordDecodedStream(req.body);
-  if (!stream) return res.status(404).json({ error: "No cached stream matched these dimensions" });
-  res.json({
-    ok: true,
-    observation: {
-      url: stream.url,
-      width: stream.decodedWidth,
-      height: stream.decodedHeight,
-      pixels: stream.decodedPixels,
-      qualityEvidence: stream.qualityEvidence,
-      decodedAt: stream.decodedAt,
-    },
-  });
-});
+// short-lived cache: repeat plays are instant and we hit rate-limited sites less
+const CACHE_TTL = 20 * 60 * 1000;
+const CACHE_MAX = 200;
+const cache = new Map();
+
+async function scrape(type, tmdbId, season, episode) {
+  const key = [type, tmdbId, season, episode].join(":");
+  const hit = cache.get(key);
+  if (hit && Date.now() - hit.at < CACHE_TTL) return hit.streams;
+
+  const store = (streams) => {
+    if (!streams.length) return;
+    cache.delete(key);
+    cache.set(key, { at: Date.now(), streams });
+    if (cache.size > CACHE_MAX) cache.delete(cache.keys().next().value);
+  };
+  const tasks = [...PROVIDERS, ...pstreamTasks(type)];
+  const streams = await scrapeAll(type, tmdbId, season, episode, tasks, store);
+  store(streams);
+  return streams;
+}
 
 router.get("/stream/movie/:tmdbId", async (req, res) => {
   try {
-    const streams = await scrapeStreams("movie", req.params.tmdbId, undefined, undefined, { refresh: req.query.refresh === "1" });
-    res.json({ streams: await rankStreams(streams, { verifiedOnly: true }) });
+    res.json({ streams: await scrape("movie", req.params.tmdbId) });
   } catch (e) {
     res.status(500).json({ error: e.message });
   }
@@ -86,8 +86,7 @@ router.get("/stream/movie/:tmdbId", async (req, res) => {
 router.get("/stream/tv/:tmdbId/:season/:episode", async (req, res) => {
   const { tmdbId, season, episode } = req.params;
   try {
-    const streams = await scrapeStreams("tv", tmdbId, season, episode, { refresh: req.query.refresh === "1" });
-    res.json({ streams: await rankStreams(streams, { verifiedOnly: true }) });
+    res.json({ streams: await scrape("tv", tmdbId, season, episode) });
   } catch (e) {
     res.status(500).json({ error: e.message });
   }
@@ -99,21 +98,18 @@ const MAX_CHUNK = 8 * 1024 * 1024;
 
 // A stream's `headers` are sent on every upstream request; a null value removes a
 // default header instead (some CDNs reject any Referer at all).
-function parseHeaders(raw, query = {}) {
-  let parsed = {};
-  if (raw) {
-    try { parsed = { ...JSON.parse(raw) }; } catch { parsed = {}; }
+function parseHeaders(raw) {
+  if (!raw) return {};
+  try {
+    const h = JSON.parse(raw);
+    return Object.fromEntries(
+      Object.entries(h).filter(
+        ([k, v]) => (typeof v === "string" || v === null) && !BLOCKED_HEADERS.has(k.toLowerCase()),
+      ),
+    );
+  } catch {
+    return {};
   }
-  // The site sends provider headers as h_<header-name> query parameters.
-  // Retain JSON support for older clients; explicit h_ values take precedence.
-  for (const [key, value] of Object.entries(query)) {
-    if (key.startsWith("h_") && typeof value === "string") parsed[key.slice(2)] = value;
-  }
-  return Object.fromEntries(
-    Object.entries(parsed).filter(
-      ([k, v]) => (typeof v === "string" || v === null) && !BLOCKED_HEADERS.has(k.toLowerCase()),
-    ),
-  );
 }
 
 // Proxy endpoint — solves CORS for HLS streams
@@ -125,7 +121,7 @@ router.get("/proxy", async (req, res) => {
   res.on("close", () => ac.abort());
 
   try {
-    const headers = upstreamHeaders(url, parseHeaders(req.query.headers, req.query));
+    const headers = upstreamHeaders(url, parseHeaders(req.query.headers));
     // Bun's fetch buffers bodies without backpressure, so an open-ended range on a
     // multi-GB mp4 would pull the whole file into RAM — serve it in bounded chunks
     const range = req.headers.range?.match(/^bytes=(\d+)-(\d*)$/);
@@ -152,13 +148,15 @@ router.get("/proxy", async (req, res) => {
     if (isPlaylist) {
       const chunks = first.value ? [first.value] : [];
       for (let c = await reader.read(); !c.done; c = await reader.read()) chunks.push(c.value);
-      const text = rewriteHlsPlaylist(
-        new TextDecoder().decode(Buffer.concat(chunks)),
-        r.url || url,
-        typeof req.query.headers === "string" ? req.query.headers : "",
-      );
+      let text = new TextDecoder().decode(Buffer.concat(chunks));
+      const hostToken = new URL(url).searchParams.get("token");
+      const hq = req.query.headers ? `&headers=${encodeURIComponent(req.query.headers)}` : "";
+      const wrap = (ref) =>
+        `/api/proxy?url=${encodeURIComponent(childUrl(ref, r.url || url, hostToken))}${hq}`;
+      text = text
+        .replace(/^(?!#)(\S+)$/gm, (line) => wrap(line))
+        .replace(/URI="([^"]+)"/g, (_m, ref) => `URI="${wrap(ref)}"`);
       res.setHeader("Content-Type", "application/vnd.apple.mpegurl");
-      res.setHeader("Cache-Control", "no-store");
       return res.send(text);
     }
 

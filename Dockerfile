@@ -7,8 +7,5 @@ COPY patches/ patches/
 RUN bun install --frozen-lockfile 2>/dev/null || bun install
 COPY src/ src/
 COPY public/ public/
-USER bun
 EXPOSE 3000
-HEALTHCHECK --interval=30s --timeout=3s --start-period=15s --retries=3 \
-  CMD ["bun", "-e", "fetch('http://127.0.0.1:' + (process.env.PORT || 3000) + '/healthz').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
 CMD ["bun", "src/index.js"]

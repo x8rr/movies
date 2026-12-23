@@ -6,15 +6,13 @@
   "main": "src/index.js",
   "scripts": {
     "start": "bun src/index.js",
-    "dev": "bun --watch src/index.js",
-    "test": "bun test"
+    "dev": "bun --watch src/index.js"
   },
   "dependencies": {
     "@p-stream/providers": "github:movie-web-rip/pstream-providers#production",
     "cors": "^2.8.5",
     "express": "^5.1.0",
-    "happy-dom": "^21.0.1",
-    "stremio-addon-sdk": "^1.6.10"
+    "happy-dom": "^21.0.1"
   },
   "patchedDependencies": {
     "@p-stream/providers@github:movie-web-rip/pstream-providers#8f8a949": "patches/@p-stream%2Fproviders@3.2.0.patch"
