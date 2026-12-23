@@ -151,8 +151,13 @@ router.get("/proxy", async (req, res) => {
       let text = new TextDecoder().decode(Buffer.concat(chunks));
       const hostToken = new URL(url).searchParams.get("token");
       const hq = req.query.headers ? `&headers=${encodeURIComponent(req.query.headers)}` : "";
+      // Absolute proxy base so HLS.js on a different origin (e.g. forkimi) does not
+      // resolve relative /api/proxy paths against the frontend host (breaks CineSrc).
+      const proto = (req.get("x-forwarded-proto") || req.protocol || "https").split(",")[0].trim();
+      const host = (req.get("x-forwarded-host") || req.get("host") || "").split(",")[0].trim();
+      const proxyBase = host ? `${proto}://${host}` : "";
       const wrap = (ref) =>
-        `/api/proxy?url=${encodeURIComponent(childUrl(ref, r.url || url, hostToken))}${hq}`;
+        `${proxyBase}/api/proxy?url=${encodeURIComponent(childUrl(ref, r.url || url, hostToken))}${hq}`;
       text = text
         .replace(/^(?!#)(\S+)$/gm, (line) => wrap(line))
         .replace(/URI="([^"]+)"/g, (_m, ref) => `URI="${wrap(ref)}"`);
