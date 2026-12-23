@@ -84,6 +84,20 @@ live-segment.ts`, {
     expect(stream.hlsDurationSeconds).toBeUndefined();
   });
 
+  test("recognizes MP4 segments mislabeled as images and rejects actual images", async () => {
+    const mp4 = Buffer.alloc(2048);
+    mp4.writeUInt32BE(24);
+    mp4.write("styp", 4);
+    const png = Buffer.alloc(2048);
+    png.set([0x89, 0x50, 0x4e, 0x47]);
+    globalThis.fetch = async (url) => url.endsWith(".m3u8")
+      ? new Response("#EXTM3U\n#EXTINF:6,\nsegment")
+      : new Response(url.includes("/mp4/") ? mp4 : png, { headers: { "content-type": "image/png" } });
+
+    expect(await probeStream({ url: "https://media.example/mp4/media.m3u8", type: "hls" })).toBe("Verified");
+    expect(await probeStream({ url: "https://media.example/png/media.m3u8", type: "hls" })).toBe("Unverified");
+  });
+
   test("retains transiently unavailable streams as unverified instead of dropping them", async () => {
     globalThis.fetch = async () => {
       throw new Error("temporary network timeout");

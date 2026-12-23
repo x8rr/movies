@@ -12,24 +12,40 @@ const inFlight = new Map();
 
 export async function scrapeStreams(type, tmdbId, season, episode, { refresh = false } = {}) {
   const key = [type, tmdbId, season, episode].join(":");
+  const active = inFlight.get(key);
+  if (refresh && active) return active.complete;
   if (refresh) cache.delete(key);
   const hit = cache.get(key);
   if (hit && Date.now() - hit.at < CACHE_TTL) return hit.streams;
-  if (inFlight.has(key)) return inFlight.get(key);
+  if (active) return active.early;
 
+  const started = Date.now();
   const store = (streams) => {
     if (!streams.length) return streams;
-    cache.set(key, { at: Date.now(), streams });
+    cache.set(key, { at: started, streams });
     if (cache.size > CACHE_MAX) cache.delete(cache.keys().next().value);
     return streams;
   };
 
   const tasks = [...PROVIDERS, ...pstreamTasks(type)];
   cache.delete(key);
-  const discovery = scrapeAll(type, tmdbId, season, episode, tasks).then(store)
-    .finally(() => inFlight.delete(key));
-  inFlight.set(key, discovery);
-  return discovery;
+  const { promise: complete, resolve, reject } = Promise.withResolvers();
+  let settled = false;
+  const early = scrapeAll(type, tmdbId, season, episode, tasks, {
+    waitForAll: refresh,
+    onSettled(streams) {
+      settled = true;
+      resolve(store(streams));
+      inFlight.delete(key);
+    },
+  }).then((streams) => settled ? streams : store(streams), (error) => {
+    inFlight.delete(key);
+    reject(error);
+    throw error;
+  });
+  complete.catch(() => {});
+  inFlight.set(key, { early, complete });
+  return early;
 }
 
 

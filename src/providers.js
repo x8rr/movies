@@ -171,12 +171,11 @@ async function vidsrcExtract(type, tmdbId, season, episode) {
   }
 }
 
-// Independent providers overlap, with a small offset for the fallback group.
-const PROVIDER_TIMEOUT = 16000;
-const GRACE_AFTER_FIRST = 9000;
-const HARD_DEADLINE = 18000;
-const CHECK_TIMEOUT = 4500;
-const PREFERRED_HEAD_START_MS = 200;
+// Start independent providers together and publish before slow checks finish.
+const PROVIDER_TIMEOUT = 20000;
+const GRACE_AFTER_FIRST = 6000;
+const HARD_DEADLINE = 20000;
+const CHECK_TIMEOUT = 6000;
 const MAX_HLS_VARIANT_PROBES = 8;
 const streamProbeCache = new WeakMap();
 // smaller than any real media segment; dead hosts often swap segments for 1x1 PNGs
@@ -299,7 +298,13 @@ async function looksLikeMedia(response) {
   }
   reader.cancel().catch(() => {});
   if (bytes < MIN_SEGMENT_BYTES) return false;
-  const head = new TextDecoder().decode(Buffer.concat(chunks).subarray(0, 64)).trimStart();
+  const prefix = Buffer.concat(chunks).subarray(0, MIN_SEGMENT_BYTES);
+  // Some CDNs label fragmented MP4 and MPEG-TS segments as images.
+  const box = prefix.toString("ascii", 4, 8);
+  const boxSize = prefix.readUInt32BE(0);
+  if (boxSize >= 8 && ["ftyp", "styp", "moof"].includes(box)) return true;
+  if (prefix[0] === 0x47 && prefix[188] === 0x47 && prefix[376] === 0x47) return true;
+  const head = new TextDecoder().decode(prefix.subarray(0, 64)).trimStart();
   const contentType = response.headers.get("content-type") || "";
   return !/^(?:image\/|text\/|application\/(?:json|xml))/i.test(contentType) &&
     !/^(?:[<\{\[]|#EXTM3U|GIF8|RIFF....WEBP)/s.test(head) &&
@@ -488,18 +493,19 @@ export async function probeStream(stream) {
   return status;
 }
 
-// tasks: [{ id, extract }] — preferred providers receive a short head start, then
-// every fallback runs concurrently. Final ranking is independent of this probe order.
+// Final ranking is independent of discovery order.
 export function orderProviderTasks(tasks) {
   return [...tasks].sort((a, b) => preferredProviderRank(a) - preferredProviderRank(b));
 }
 
-export async function scrapeAll(type, tmdbId, season, episode, tasks = PROVIDERS) {
+export async function scrapeAll(type, tmdbId, season, episode, tasks = PROVIDERS, {
+  onSettled,
+  waitForAll = false,
+} = {}) {
   tasks = orderProviderTasks(tasks);
-  const hasPreferredTask = tasks.some((task) => preferredProviderRank(task) < 100);
   const slots = tasks.map(() => []);
   let onCandidate = () => {};
-  const collect = () => slots.flatMap((slot) => slot.filter(Boolean));
+  const collect = () => slots.flat().filter((stream) => stream.availabilityStatus === "Verified");
 
   const publish = (index, streams, replace = false) => {
     const existing = new Map(replace ? [] : slots[index].filter(Boolean).map((stream) => [stream.url, stream]));
@@ -523,9 +529,6 @@ export async function scrapeAll(type, tmdbId, season, episode, tasks = PROVIDERS
 
   const work = tasks.map((provider, i) =>
     Promise.resolve()
-      .then(() => hasPreferredTask && preferredProviderRank(provider) >= 100
-        ? new Promise((resolve) => setTimeout(resolve, PREFERRED_HEAD_START_MS))
-        : undefined)
       .then(() => provider.extract(type, tmdbId, season, episode, (streams, replace) => publish(i, streams, replace)))
       .then(async (streams) => {
         const candidates = Array.isArray(streams) ? streams.filter((stream) => stream?.url) : [];
@@ -551,6 +554,12 @@ export async function scrapeAll(type, tmdbId, season, episode, tasks = PROVIDERS
   );
 
   const pending = work.map((promise, i) => withTimeout(promise, tasks[i].timeout ?? PROVIDER_TIMEOUT));
+  const settled = Promise.all(pending).then(() => {
+    const streams = collect();
+    onSettled?.(streams);
+    return streams;
+  });
+  if (waitForAll) return settled;
   await new Promise((resolve) => {
     let grace = null;
     const hard = setTimeout(() => {
@@ -562,11 +571,11 @@ export async function scrapeAll(type, tmdbId, season, episode, tasks = PROVIDERS
       clearTimeout(grace);
       resolve();
     };
-    Promise.all(pending).then(done);
+    settled.then(done);
     onCandidate = () => (grace ??= setTimeout(done, GRACE_AFTER_FIRST));
   });
 
-  return collect().filter((stream) => stream.availabilityStatus === "Verified");
+  return collect();
 }
 
 export { PROVIDERS };
