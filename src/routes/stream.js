@@ -2,7 +2,6 @@ import { Router } from "express";
 import { Readable } from "stream";
 import { tmdb } from "../tmdb.js";
 import { PROVIDERS, childUrl, scrapeAll, upstreamHeaders } from "../providers.js";
-import { listPstream, pstreamTasks } from "../pstream.js";
 
 const router = Router();
 
@@ -12,7 +11,6 @@ const UA =
 router.get("/sources", (_req, res) => {
   res.json({
     custom: PROVIDERS.map(({ id, name }) => ({ id, name })),
-    ...listPstream(),
   });
 });
 
@@ -69,8 +67,7 @@ async function scrape(type, tmdbId, season, episode) {
     cache.set(key, { at: Date.now(), streams });
     if (cache.size > CACHE_MAX) cache.delete(cache.keys().next().value);
   };
-  const tasks = [...PROVIDERS, ...pstreamTasks(type)];
-  const streams = await scrapeAll(type, tmdbId, season, episode, tasks, store);
+  const streams = await scrapeAll(type, tmdbId, season, episode, PROVIDERS, store);
   store(streams);
   return streams;
 }
@@ -96,8 +93,6 @@ const BLOCKED_HEADERS = new Set(["host", "content-length", "connection", "range"
 const PASS_HEADERS = ["content-type", "content-length", "content-range", "accept-ranges"];
 const MAX_CHUNK = 8 * 1024 * 1024;
 
-// A stream's `headers` are sent on every upstream request; a null value removes a
-// default header instead (some CDNs reject any Referer at all).
 function parseHeaders(raw) {
   if (!raw) return {};
   try {
@@ -112,7 +107,6 @@ function parseHeaders(raw) {
   }
 }
 
-// Proxy endpoint — solves CORS for HLS streams
 router.get("/proxy", async (req, res) => {
   const url = req.query.url;
   if (!url) return res.status(400).json({ error: "url required" });
@@ -122,8 +116,6 @@ router.get("/proxy", async (req, res) => {
 
   try {
     const headers = upstreamHeaders(url, parseHeaders(req.query.headers));
-    // Bun's fetch buffers bodies without backpressure, so an open-ended range on a
-    // multi-GB mp4 would pull the whole file into RAM — serve it in bounded chunks
     const range = req.headers.range?.match(/^bytes=(\d+)-(\d*)$/);
     if (range) {
       const start = Number(range[1]);
@@ -139,7 +131,6 @@ router.get("/proxy", async (req, res) => {
     const ct = r.headers.get("content-type") || "";
     res.setHeader("Access-Control-Allow-Origin", "*");
 
-    // many hosts serve playlists without .m3u8 or an mpegurl type, so sniff the first bytes
     const reader = r.body?.getReader();
     const first = reader ? await reader.read() : { done: true };
     const head = first.value ? new TextDecoder().decode(first.value.subarray(0, 16)) : "";
@@ -151,8 +142,6 @@ router.get("/proxy", async (req, res) => {
       let text = new TextDecoder().decode(Buffer.concat(chunks));
       const hostToken = new URL(url).searchParams.get("token");
       const hq = req.query.headers ? `&headers=${encodeURIComponent(req.query.headers)}` : "";
-      // Absolute proxy base so HLS.js on a different origin (e.g. forkimi) does not
-      // resolve relative /api/proxy paths against the frontend host (breaks CineSrc).
       const proto = (req.get("x-forwarded-proto") || req.protocol || "https").split(",")[0].trim();
       const host = (req.get("x-forwarded-host") || req.get("host") || "").split(",")[0].trim();
       const proxyBase = host ? `${proto}://${host}` : "";
