@@ -320,7 +320,12 @@ function playStream(stream, idx, auto = false) {
     }
   };
   const stall = setTimeout(fail, 15000);
-  video.addEventListener('playing', () => { clearTimeout(stall); status.textContent = ''; }, { once: true });
+  video.addEventListener('playing', () => {
+    // sound without a picture means the browser can't decode this video (e.g. HEVC)
+    if (!video.videoWidth) return fail();
+    clearTimeout(stall);
+    status.textContent = '';
+  }, { once: true });
   video.addEventListener('error', fail, { once: true });
 
   if (stream.type === 'hls') {

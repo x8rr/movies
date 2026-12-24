@@ -23,7 +23,16 @@ async function discoverBuildIds() {
   return decodeStrings(await get(player)).filter((s) => /^spv3-build-[\w-]+$/.test(s));
 }
 
-const GOOD_GROUPS = new Set(["TOK", "TIK", "VIP", "FIL", "WIS", "LUL"]);
+// Server groups that can play through the proxy: TIK/FIL/WIS (tik.1x2.space), LUL (AES-128 HLS)
+// and VIN (mp4). Not queried: TOK and VID pack the video into image pixels, VIP's segment host is
+// blocked by Cloudflare ("Website Access Blocked"), the BIG/MIX/ZUR workers answer 429/500,
+// MOL/ARA 404, SAF times out, TAP/VXR/VRK only return /video/error or wrap providers we scrape.
+const GOOD_GROUPS = new Set(["TIK", "FIL", "WIS", "LUL", "VIN"]);
+// every variant HEVC (or Dolby Vision): Chrome can't play it
+export const isHevcOnly = (master) => {
+  const codecs = master.match(/CODECS="[^"]+"/g);
+  return !!codecs && codecs.every((c) => /hvc1|hev1|dvh/.test(c));
+};
 
 function decodeStrings(src) {
   try {
@@ -81,10 +90,8 @@ export async function xpassExtract(type, tmdbId, season, episode) {
     const list = await BUILD.use((b) => decryptData(enc, u.pathname, u.searchParams.get("token"), b));
     if (!Array.isArray(list)) return [];
 
-    // Server groups whose hosts play through the proxy. The rest are dead workers (BIG/ZUR
-    // 404/500, MIX 429), wrappers of providers we already scrape directly (VRK = vidrock,
-    // MEG/AKC), or filemoon-style hosts with broken TLS / 403 segments. Up to 3 entries per
-    // group: the API lists many releases per group and /data rate-limits (429) bursts.
+    // Up to 3 entries per group: the API lists many releases per group and /data rate-limits
+    // (429) bursts.
     const perGroup = new Map();
     const wanted = list.filter((s) => {
       const group = String(s?.name || "").split(" ")[0];
@@ -97,13 +104,17 @@ export async function xpassExtract(type, tmdbId, season, episode) {
         try {
           const pl = await fetch(new URL(s.url, BASE), { headers, signal: AbortSignal.timeout(5000) }).then((x) => x.json());
           const src = (pl.playlist || pl)?.[0]?.sources?.[0];
-          if (!src?.file || !/^https?:\/\//.test(src.file) || src.type === "mp4") return null;
-          // many listed releases are gone (404): keep only masters that still answer
-          const m = await fetch(src.file, { headers: { "User-Agent": UA, ...PLAY_HEADERS }, signal: AbortSignal.timeout(5000) });
-          if (!m.ok || !(await m.text()).trimStart().startsWith("#EXTM3U")) return null;
+          if (!src?.file || !/^https?:\/\//.test(src.file)) return null;
+          const isFile = src.type === "mp4";
+          if (!isFile) {
+            // many listed releases are gone (404): keep only masters that still answer
+            const m = await fetch(src.file, { headers: { "User-Agent": UA, ...PLAY_HEADERS }, signal: AbortSignal.timeout(5000) });
+            const master = m.ok ? await m.text() : "";
+            if (!master.trimStart().startsWith("#EXTM3U") || isHevcOnly(master)) return null;
+          }
           return {
             url: src.file,
-            type: "hls",
+            type: isFile ? "file" : "hls",
             provider: "xpass",
             providerName: "XPass " + s.name,
             headers: PLAY_HEADERS,

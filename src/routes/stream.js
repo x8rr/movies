@@ -1,7 +1,7 @@
 import { Router } from "express";
 import { Readable } from "stream";
 import { tmdb } from "../tmdb.js";
-import { PROVIDERS, childUrl, scrapeAll, upstreamHeaders } from "../providers.js";
+import { PROVIDERS, childUrl, fetchUpstream, findTs, isImage, scrapeAll, upstreamHeaders } from "../providers.js";
 import { listPstream, pstreamTasks } from "../pstream.js";
 
 const router = Router();
@@ -133,7 +133,7 @@ router.get("/proxy", async (req, res) => {
       headers.Range = req.headers.range;
     }
 
-    const r = await fetch(url, { headers, signal: ac.signal });
+    const r = await fetchUpstream(url, { headers, signal: ac.signal });
     if (!r.ok) return res.status(r.status).end();
 
     const ct = r.headers.get("content-type") || "";
@@ -167,7 +167,19 @@ router.get("/proxy", async (req, res) => {
     }
     if (!ct) res.setHeader("Content-Type", "application/octet-stream");
     if (first.done) return res.end();
-    res.write(first.value);
+
+    let chunk = first.value;
+    if (r.status === 200 && isImage(chunk)) {
+      // drop a decoy image in front of a TS segment; real images pass through whole
+      const { at, buf } = await findTs(reader, chunk);
+      chunk = buf;
+      if (at >= 0) {
+        chunk = buf.subarray(at);
+        res.removeHeader("content-length");
+        res.setHeader("Content-Type", "video/mp2t");
+      }
+    }
+    res.write(chunk);
     const rest = new ReadableStream({
       async pull(ctrl) {
         const c = await reader.read();

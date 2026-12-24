@@ -1,4 +1,5 @@
 import vm from "node:vm";
+import { isHevcOnly } from "./xpass.js";
 
 // Hexa (hexa.su) backend. hexa.su itself now gates playback behind a Cap proof-of-work captcha
 // with browser instrumentation, but its white-label mirror vidsrc.su talks to the very same
@@ -15,6 +16,8 @@ const API = "https://themoviedb.vidsrc.su";
 const PLAY_HEADERS = { Referer: SITE + "/", Origin: SITE };
 const FINGERPRINT_LITE = "e9136c41504646444"; // constant the site's fetch wrapper adds
 const WASM_TTL = 6 * 60 * 60 * 1000;
+// once one server has answered, how long to wait for the others (charlie is often 1-2 s slower)
+const SERVER_GRACE = 2000;
 
 let wasmCache = null; // { at, promise }
 
@@ -100,7 +103,7 @@ function getWasm() {
 
 async function serverTime() {
   try {
-    const r = await fetch(`${API}/api/time?t=${Date.now()}`, { headers: { "User-Agent": UA }, signal: AbortSignal.timeout(5000) });
+    const r = await fetch(`${API}/api/time?t=${Date.now()}`, { headers: { "User-Agent": UA }, signal: AbortSignal.timeout(2000) });
     const { timestamp } = await r.json();
     if (typeof timestamp === "number") return timestamp;
   } catch {}
@@ -147,25 +150,41 @@ export async function hexaExtract(type, tmdbId, season, episode) {
     const servers = list?.servers && Object.keys(list.servers).length ? Object.keys(list.servers) : (list?.sources || []).map((s) => s?.server).filter(Boolean);
     if (!servers.length) return [];
 
-    const results = await Promise.all(
-      servers.map(async (server) => {
-        try {
-          const data = await call({ "X-Only-Sources": "1", "X-Server": server });
-          const src = Array.isArray(data?.sources) ? data.sources.find((s) => s?.server === server) || data.sources[0] : data?.sources;
-          const url = src?.url || src?.file;
-          if (typeof url !== "string" || !/^https?:\/\//.test(url)) return null;
-          return {
-            url,
-            type: /\.mp4(\?|$)/i.test(url) ? "file" : "hls",
-            provider: "hexa",
-            providerName: "Hexa " + server[0].toUpperCase() + server.slice(1),
-            headers: PLAY_HEADERS,
-          };
-        } catch {
-          return null; // per-server failures (e.g. wasm E56-E58 = no source) are normal
-        }
-      }),
-    );
+    const one = async (server) => {
+      const data = await call({ "X-Only-Sources": "1", "X-Server": server });
+      const src = Array.isArray(data?.sources) ? data.sources.find((s) => s?.server === server) || data.sources[0] : data?.sources;
+      const url = src?.url || src?.file;
+      if (typeof url !== "string" || !/^https?:\/\//.test(url)) return null;
+      const type = /\.mp4(\?|$)/i.test(url) ? "file" : "hls";
+      if (type === "hls") {
+        // some masters (alpha) offer only HEVC, which Chrome can't play
+        const master = await fetch(url, { headers: { "User-Agent": UA, ...PLAY_HEADERS }, signal: AbortSignal.timeout(4000) });
+        if (isHevcOnly(await master.text())) return null;
+      }
+      return {
+        url,
+        type,
+        provider: "hexa",
+        providerName: "Hexa " + server[0].toUpperCase() + server.slice(1),
+        headers: PLAY_HEADERS,
+      };
+    };
+
+    const results = [];
+    let grace;
+    await new Promise((resolve) => {
+      Promise.all(
+        servers.map(async (server, i) => {
+          try {
+            results[i] = await one(server);
+            if (results[i]) grace ??= setTimeout(resolve, SERVER_GRACE);
+          } catch {
+            // per-server failures (e.g. wasm E56-E58 = no source) are normal
+          }
+        }),
+      ).then(resolve);
+    });
+    clearTimeout(grace);
     return results.filter(Boolean);
   } catch (e) {
     // the wasm throws bare error codes ("E24"), not Error objects

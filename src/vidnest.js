@@ -3,7 +3,7 @@ import { RotatingKey, fetchPageScripts, stringLiterals } from "./keys.js";
 const UA =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 const SITE = "https://vidnest.fun";
-const API = "https://new.vidnest.fun";
+const API = "https://promox.vidnest.fun";
 // Key baked into the vidnest.fun player bundle (module "decryptCipherResponse"), declared
 // right before the API host literal. Other token-like literals are tried after that one.
 const SECRET = new RotatingKey({
@@ -17,31 +17,24 @@ const SECRET = new RotatingKey({
     return [...near, ...stringLiterals(code, "[A-Za-z0-9_-]{32,64}")];
   },
 });
-// Alfa returns relative "/hls/..." paths that the player prefixes with one of these.
-const ALFA_HOSTS = [
-  "https://long-night-d802.streamed-5.workers.dev",
-  "https://blue-bush-5977.streamed-7.workers.dev",
-  "https://rapid-heart-03c8.streamed-4.workers.dev",
-  "https://super-flower-9c85.streamed-2.workers.dev",
-  "https://flat-sky-cf20.streamed-850.workers.dev",
-  "https://vidrift-cf.streamed-8.workers.dev",
-];
-const TIMEOUT = 12000;
+// primesrc servers may return relative "/hls/..." paths that the player prefixes with one of these.
+const PRIMESRC_HOSTS = [2, 3, 4, 5, 6, 9, 10, 11, 14].map((n) => `https://vidrift-cf.earn-${n}.workers.dev`);
+const TIMEOUT = 10000;
 
-// server key -> backend path segment (the "hexa" server is a VidLink proxy; skipped,
-// VidLink is Cloudflare-blocked for us).
+// server key -> backend path segment and query. Skipped: "hexa" is a VidLink proxy (VidLink has
+// its own provider), and "alfa" (primesrc?embed=voe) signs its CDN links for the address of
+// the worker that fetched them, so segments and init files 403 at random.
 const SERVERS = {
-  catflix: "yflix",
-  filxer: "rogflix",
-  gama: "vidzee",
-  lamda: "ophim",
-  beta: "flixhq",
-  alfa: "onehd",
-  prime: "rpmvid",
-  zeta: "nextgencloudfabric",
-  ophim: "klikxxi",
-  sigma: "hollymoviehd",
-  delta: "allmovies",
+  catflix: ["yflix"],
+  filxer: ["rogflix"],
+  gama: ["vidzee"],
+  lamda: ["ophim"],
+  beta: ["flixhq"],
+  prime: ["primesrc", "embed=luluvdoo"],
+  ophim: ["primesrc", "embed=vidara"],
+  zeta: ["nextgencloudfabric"],
+  sigma: ["hollymoviehd"],
+  delta: ["allmovies"],
 };
 
 function b64url(s) {
@@ -66,13 +59,13 @@ async function decrypt(j) {
   }
 }
 
-async function api(path) {
+async function api(path, query) {
   const nonce = Buffer.from(crypto.getRandomValues(new Uint8Array(16))).toString("base64url");
-  const resp = await fetch(`${API}${path}?_n=${nonce}`, {
+  const resp = await fetch(`${API}${path}?${query ? query + "&" : ""}_n=${nonce}`, {
     headers: { "User-Agent": UA, Referer: SITE + "/", Origin: SITE },
     signal: AbortSignal.timeout(TIMEOUT),
   });
-  if (!resp.ok) throw new Error(`${path} ${resp.status}`);
+  if (!resp.ok) throw new Error(String(resp.status));
   return decrypt(await resp.json());
 }
 
@@ -104,6 +97,17 @@ function mk(server, url, { type, q, headers, label } = {}) {
   return s;
 }
 
+// prime and ophim are the same primesrc backend with a different embed host.
+const primesrc = (server) => (d) =>
+  (d?.sources || [])
+    .filter((s) => s?.url)
+    .map((s, i) =>
+      mk(server, /^https?:\/\//.test(s.url) ? s.url : PRIMESRC_HOSTS[i % PRIMESRC_HOSTS.length] + s.url, {
+        type: s.type,
+        q: s.quality,
+      }),
+    );
+
 // Each handler mirrors the matching branch in the vidnest.fun player.
 const HANDLERS = {
   catflix: (d) => (d?.url ? [mk("catflix", d.url, { headers: pickHeaders(d.headers) })] : []),
@@ -117,33 +121,12 @@ const HANDLERS = {
       .filter((s) => s?.url)
       .map((s) => mk("lamda", s.url, { type: s.type, q: s.quality, headers: pickHeaders(s.headers) })),
   beta: (d) => (d?.status === "success" && d.url ? [mk("beta", d.url, { type: d.type, q: d.quality })] : []),
-  alfa: (d) =>
-    d?.status === "success"
-      ? (d.streams || [])
-          .filter((s) => s?.url && ["original", "multi"].includes((s.language || "").toLowerCase()))
-          .map((s, i) =>
-            mk("alfa", /^https?:\/\//.test(s.url) ? s.url : ALFA_HOSTS[i % ALFA_HOSTS.length] + s.url, {
-              type: s.type,
-              q: s.quality,
-            }),
-          )
-      : [],
-  prime: (d) =>
-    (d?.streams || [])
-      .filter((s) => s?.url)
-      .map((s) =>
-        mk("prime", s.url, {
-          type: s.type,
-          q: s.quality,
-          headers: s.type === "mp4" ? undefined : { Referer: "https://vidora.stream/", Origin: "https://vidora.stream" },
-        }),
-      ),
+  prime: primesrc("prime"),
+  ophim: primesrc("ophim"),
   zeta: (d) =>
     (d?.streams || [])
       .filter((s) => s?.url)
       .map((s) => mk("zeta", s.url, { type: s.type, q: s.quality, headers: pickHeaders(s.headers), label: s.language })),
-  ophim: (d) =>
-    (d?.sources || []).filter((s) => s?.url).map((s) => mk("ophim", s.url, { type: s.type, q: s.quality })),
   sigma: (d) =>
     (d?.streams || [])
       .filter((s) => s?.url && s.type === "hls" && s.language === "GS-25")
@@ -157,17 +140,21 @@ const HANDLERS = {
 export async function vidnestExtract(type, tmdbId, season, episode) {
   try {
     const isTV = type !== "movie";
-    const jobs = Object.entries(SERVERS).map(async ([server, seg]) => {
-      // hollymoviehd has no movie/tv prefix in its base path, so it gets the same shape anyway.
+    const failed = [];
+    const jobs = Object.entries(SERVERS).map(async ([server, [seg, query]]) => {
       const path = isTV ? `/${seg}/tv/${tmdbId}/${season}/${episode}` : `/${seg}/movie/${tmdbId}`;
       try {
-        return HANDLERS[server](await api(path));
+        return HANDLERS[server](await api(path, query));
       } catch (e) {
+        failed.push(`${server} ${e.message}`);
         return [];
       }
     });
     // some servers hand back embed-page URLs; the shared liveness check drops the other duds
-    return (await Promise.all(jobs)).flat().filter((s) => !/\/embed[./]/.test(s.url));
+    const streams = (await Promise.all(jobs)).flat().filter((s) => !/\/embed[./]/.test(s.url));
+    // single servers are often down; only worth a line when none of them delivered
+    if (!streams.length) console.log("[vidnest] error: no streams;", failed.join(", ") || "all servers empty");
+    return streams;
   } catch (e) {
     console.log("[vidnest] error:", e.message);
     return [];

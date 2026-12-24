@@ -1,11 +1,9 @@
 import { cinesrcExtract } from "./cinesrc.js";
-import { vidsparkExtract } from "./vidspark.js";
 import { vixsrcExtract } from "./vixsrc.js";
 import { vidzeeExtract } from "./vidzee.js";
 import { vidrockExtract } from "./vidrock.js";
 import { twoembedExtract } from "./twoembed.js";
 import { vidfastExtract } from "./vidfast.js";
-import { vidcoreExtract } from "./vidcore.js";
 import { vidupExtract } from "./vidup.js";
 import { vidnestExtract } from "./vidnest.js";
 import { vidlinkExtract } from "./vidlink.js";
@@ -13,6 +11,8 @@ import { vidprimeExtract } from "./vidprime.js";
 import { hexaExtract } from "./hexa.js";
 import { xpassExtract } from "./xpass.js";
 import { autoembedExtract } from "./autoembed.js";
+import { videasyExtract } from "./videasy.js";
+import { vidzenExtract } from "./vidzen.js";
 
 const UA =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
@@ -178,6 +178,9 @@ const HARD_DEADLINE = 18000;
 const CHECK_TIMEOUT = 6000;
 // smaller than any real media segment; dead hosts often swap segments for 1x1 PNGs
 const MIN_SEGMENT_BYTES = 1024;
+// how far into a segment to look for video hidden behind a decoy image
+const MAX_DECOY_BYTES = 1024 * 1024;
+const TS_PACKET = 188;
 
 function firstNonEmpty(...extractors) {
   return async (...args) => {
@@ -193,8 +196,9 @@ const PROVIDERS = [
   // autoembed.me is a second front door to vidsrc.sh's backend (same files, same hosts),
   // so it's only asked when vidsrc itself comes back empty
   { id: "vidsrc", name: "VidSrc", extract: firstNonEmpty(vidsrcExtract, autoembedExtract) },
+  { id: "videasy", name: "Videasy", extract: videasyExtract },
+  { id: "vidzen", name: "VidZen", extract: vidzenExtract },
   { id: "cinesrc", name: "CineSrc", extract: cinesrcExtract },
-  { id: "vidspark", name: "VidSpark", extract: vidsparkExtract },
   { id: "vixsrc", name: "VixSrc", extract: vixsrcExtract },
   { id: "vidzee", name: "VidZee", extract: vidzeeExtract },
   { id: "vidrock", name: "VidRock", extract: vidrockExtract },
@@ -203,12 +207,12 @@ const PROVIDERS = [
   { id: "hexa", name: "Hexa", extract: hexaExtract },
   { id: "vidprime", name: "VidPrime", extract: vidprimeExtract },
   { id: "xpass", name: "XPass", extract: xpassExtract },
-  // vidfast/vidcore/vidup are one backend behind three domains, each needing a
+  // vidfast/vidup are one backend behind two domains, each needing a
   // ~150MB sandbox — try them one at a time so a rate limit on one isn't fatal
   {
     id: "vidfast",
     name: "VidFast",
-    extract: firstNonEmpty(vidfastExtract, vidcoreExtract, vidupExtract),
+    extract: firstNonEmpty(vidfastExtract, vidupExtract),
     timeout: HARD_DEADLINE,
   },
   // MovieBox mp4s, mostly HEVC (labelled), so they sit late in the fallback order
@@ -232,6 +236,37 @@ export function childUrl(ref, base, token) {
   return abs;
 }
 
+// Some hosts prefix every MPEG-TS segment with a throwaway picture so their uploads pass as
+// images. hls.js only looks for TS near the start of a segment, so the prefix has to go.
+export function isImage(b) {
+  const magic = b.length >= 12 ? Buffer.from(b.buffer, b.byteOffset, 12).toString("latin1") : "";
+  return /^(\xff\xd8\xff|\x89PNG|GIF8|BM|RIFF[\s\S]{4}WEBP)/.test(magic);
+}
+
+// Offset of the first run of TS packets at or after `from`, or -1.
+function tsOffset(buf, from) {
+  const span = 3 * TS_PACKET;
+  for (let i = buf.indexOf(0x47, from); i >= 0 && i + span < buf.length; i = buf.indexOf(0x47, i + 1)) {
+    if (buf[i + TS_PACKET] === 0x47 && buf[i + 2 * TS_PACKET] === 0x47 && buf[i + span] === 0x47) return i;
+  }
+  return -1;
+}
+
+// Reads on from a segment that starts with an image (`head` is what `reader` gave so far)
+// until the TS data hidden behind it. `at` is its offset in `buf`, or -1 for a plain image.
+export async function findTs(reader, head) {
+  let buf = Buffer.from(head);
+  let from = 0;
+  for (;;) {
+    const at = tsOffset(buf, from);
+    if (at >= 0 || buf.length >= MAX_DECOY_BYTES) return { at, buf };
+    from = Math.max(0, buf.length - 3 * TS_PACKET);
+    const c = await reader.read();
+    if (c.done) return { at, buf };
+    buf = Buffer.concat([buf, c.value]);
+  }
+}
+
 async function looksLikeMedia(r) {
   if (!r.ok || !r.body) return false;
   const reader = r.body.getReader();
@@ -243,10 +278,17 @@ async function looksLikeMedia(r) {
     chunks.push(c.value);
     n += c.value.length;
   }
+  let ok = n >= MIN_SEGMENT_BYTES;
+  if (ok) {
+    const buf = Buffer.concat(chunks);
+    if (isImage(buf)) ok = (await findTs(reader, buf)).at >= 0;
+    else {
+      const head = new TextDecoder().decode(buf.subarray(0, 32)).trimStart();
+      ok = !head.startsWith("<") && !head.startsWith("{");
+    }
+  }
   reader.cancel().catch(() => {});
-  if (n < MIN_SEGMENT_BYTES) return false;
-  const head = new TextDecoder().decode(Buffer.concat(chunks).subarray(0, 32)).trimStart();
-  return !head.startsWith("<") && !head.startsWith("{");
+  return ok;
 }
 
 // Headers for a request to a stream host: browser-ish defaults, overridden by the stream's
@@ -260,12 +302,24 @@ export function upstreamHeaders(url, extra = {}) {
   return out;
 }
 
+// Stream CDNs answer the odd request with 403 or 429 and serve it on the next try, while
+// hls.js gives up on the first 4xx.
+export async function fetchUpstream(url, init) {
+  const r = await fetch(url, init);
+  if (r.status !== 403 && r.status !== 429) return r;
+  r.body?.cancel();
+  await Bun.sleep(Math.min(Number(r.headers.get("retry-after")) || 0.5, 2) * 1000);
+  return fetch(url, init);
+}
+
 // Requests are made like the proxy makes them, so "alive" means playable through it.
-// HLS is followed master -> media playlist -> first segment: hosts that pulled a title
-// often keep serving its playlists while the segments are gone or replaced.
+// HLS is followed master -> media playlist -> segments from half and three quarters in:
+// hosts that pulled a title often keep serving its playlists (and the first segments)
+// while the rest are gone or replaced.
 async function isAlive(stream) {
   const signal = AbortSignal.timeout(CHECK_TIMEOUT);
-  const get = (url, extra) => fetch(url, { headers: { ...upstreamHeaders(url, stream.headers), ...extra }, signal });
+  const get = (url, extra) =>
+    fetchUpstream(url, { headers: { ...upstreamHeaders(url, stream.headers), ...extra }, signal });
   try {
     if (stream.type !== "hls") {
       const r = await get(stream.url, { Range: "bytes=0-0" });
@@ -277,14 +331,18 @@ async function isAlive(stream) {
       const r = await get(url);
       const text = r.ok ? await r.text() : "";
       if (!text.trimStart().startsWith("#EXTM3U")) return false;
-      const ref = text
+      const refs = text
         .split("\n")
         .map((l) => l.trim())
-        .find((l) => l && !l.startsWith("#"));
-      if (!ref) return false;
-      const next = childUrl(ref, r.url || url, new URL(url).searchParams.get("token"));
-      if (!text.includes("#EXT-X-STREAM-INF")) return await looksLikeMedia(await get(next));
-      url = next;
+        .filter((l) => l && !l.startsWith("#"));
+      if (!refs.length) return false;
+      const child = (ref) => childUrl(ref, r.url || url, new URL(url).searchParams.get("token"));
+      if (!text.includes("#EXT-X-STREAM-INF")) {
+        const samples = new Set([refs[refs.length >> 1], refs[(refs.length * 3) >> 2]]);
+        const ok = await Promise.all([...samples].map(async (ref) => looksLikeMedia(await get(child(ref)))));
+        return ok.every(Boolean);
+      }
+      url = child(refs[0]);
     }
     return false;
   } catch {

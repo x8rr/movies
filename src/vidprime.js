@@ -2,16 +2,14 @@ const UA =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 const BASE = "https://vidprime.top";
 // x-player-key from the player bundle (assets/main-*.js); the API doesn't currently
-// enforce it (unlike VidSpark's identical API), but the player sends it
+// enforce it, but the player sends it
 const PLAYER_KEY = "f3b72e73c80c9a996574379798703796a1936efa3516a7105cb0e43048b46b5a";
-// player server list (key -> label). Not queried: "p9fx" (Prime) only serves HEVC DASH, and
-// "b4tz" (Nova), "c7hw" (Atlas), "d2lx" (Lyra) answer Cloudflare 502 (some after ~13s). The API
-// is rate limited to 15 requests/min per IP, so dead servers would only burn that budget.
-const SERVERS = [
-  ["x9pv", "Helix"],
-  ["w7dn", "Orion"],
-  ["vjej", "Zenith"],
-];
+// player server list (key -> label). Not queried: "x9pv" (Nimbus) and "w7dn" (Quasar) go through
+// cd.lostareyou.lol, which Cloudflare blocks ("Website Access Blocked"; behind it are XPass VIP
+// and VidRock), "p9fx" (Vortex) only serves HEVC DASH, and "h5kq" (Pulse), "b4tz" (Ember),
+// "c7hw" (Drift), "d2lx" (Flare) don't answer within 15s. The API is rate limited to
+// 15 requests/min per IP, so dead servers would only burn that budget.
+const SERVERS = [["vjej", "Echo"]];
 const SERVER_TIMEOUT = 8000;
 
 async function fetchServer(key, label, type, tmdbId, season, episode) {

@@ -169,13 +169,33 @@ index 8d8a2ea..5a774c2 100644
          qualities,
          captions: [],
 diff --git a/src/providers/sources/hdrezka/index.ts b/src/providers/sources/hdrezka/index.ts
-index facc8a5..fbbf0eb 100644
+index facc8a5..af0797a 100644
 --- a/src/providers/sources/hdrezka/index.ts
 +++ b/src/providers/sources/hdrezka/index.ts
-@@ -119,38 +119,14 @@ async function getStream(
-   }
- }
+@@ -99,58 +99,21 @@ async function getStream(
  
+   // console.log('Stream response:', response);
+ 
+-  try {
+-    const data = JSON.parse(response);
+-    // console.log('Parsed stream data:', data);
+-
+-    if (!data.url && data.success) {
+-      // If the movie exists but has no stream, it might be premium or not yet available
+-      throw new NotFoundError('Movie found but no stream available (might be premium or not yet released)');
+-    }
+-
+-    if (!data.url) {
+-      throw new NotFoundError('No stream URL found in response');
+-    }
+-
+-    return data;
+-  } catch (error) {
+-    console.error('Error parsing stream response:', error);
+-    throw new NotFoundError('Failed to parse stream response');
+-  }
+-}
+-
 -async function getTranslatorId(
 -  url: string,
 -  id: string,
@@ -200,8 +220,13 @@ index facc8a5..fbbf0eb 100644
 -
 -  // console.log('Found translator ID:', translatorId);
 -  return translatorId;
--}
--
++  const data = JSON.parse(response);
++  // no url is routine: success:false means the title has no translator 238 (only Russian dubs),
++  // success:true without one means premium or not yet released
++  if (!data.url) throw new NotFoundError(data.message || 'No stream available');
++  return data;
+ }
+ 
  const universalScraper = async (ctx: ShowScrapeContext | MovieScrapeContext): Promise<SourcererOutput> => {
    const result = await searchAndFindMediaId(ctx);
    if (!result || !result.id) throw new NotFoundError('No result found');
@@ -219,28 +244,18 @@ diff --git a/src/providers/sources/hdrezka/utils.ts b/src/providers/sources/hdre
 index ad2307d..e843a2d 100644
 --- a/src/providers/sources/hdrezka/utils.ts
 +++ b/src/providers/sources/hdrezka/utils.ts
-@@ -93,15 +93,12 @@ function parseVideoLinks(inputString?: string): FileBasedStream['qualities'] {
+@@ -93,8 +93,9 @@ function parseVideoLinks(inputString?: string): FileBasedStream['qualities'] {
        if (match) {
          // eslint-disable-next-line @typescript-eslint/no-unused-vars
          const [_, quality, url] = match;
 -        // Skip premium qualities that are null
 -        if (url === 'null') return;
--
--        // Normalize quality (remove HTML tags and convert to lowercase)
--        const normalizedQuality = quality
--          .replace(/<[^>]+>/g, '') // Remove HTML tags
--          .toLowerCase()
--          .replace('p', '')
--          .trim();
-+        // Skip premium qualities that are null, and premium tiers (2K/4K) that just repeat the 1080p Ultra url
-+        if (url === 'null' || Object.values(qualityMap).some((q) => q.url === url.trim())) return;
-+
-+        // Normalize quality: strip HTML tags and keep the resolution ("1080p Ultra" -> "1080")
-+        const label = quality.replace(/<[^>]+>/g, '').toLowerCase();
-+        const normalizedQuality = (label.match(/\d{3,4}(?=p)|4k/)?.[0] ?? label.replace('p', '')).trim();
++        // Skip null qualities and premium tiers (1080p Ultra/2K/4K): anonymous requests get a
++        // 60-second "buy premium" clip for those instead of the title
++        if (url === 'null' || quality.includes('pjs-prem-quality')) return;
  
-         qualityMap[normalizedQuality] = {
-           type: 'mp4',
+         // Normalize quality (remove HTML tags and convert to lowercase)
+         const normalizedQuality = quality
 diff --git a/src/providers/sources/lookmovie/video.ts b/src/providers/sources/lookmovie/video.ts
 index c208577..2ea80b2 100644
 --- a/src/providers/sources/lookmovie/video.ts
